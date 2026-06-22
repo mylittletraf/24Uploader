@@ -5,6 +5,7 @@ from pathlib import Path
 from uploader.api.models import VideoStorageInfo
 from uploader.upload.base import AbstractUploader
 from uploader.upload.local import LocalUploader
+from uploader.upload.mirror import MirrorUploader
 from uploader.upload.rsync import RsyncUploader
 from uploader.upload.s3 import S3Uploader
 from uploader.upload.sftp import SftpUploader
@@ -17,14 +18,15 @@ class UnsupportedBackendError(Exception):
 def get_uploader(
     server_info: VideoStorageInfo,
     creds: dict,
+    mirror_root: str = "",
 ) -> AbstractUploader:
     backend = server_info.backend.lower()
 
     if backend == "local":
-        return LocalUploader(base_path=server_info.upload_path)
+        uploader: AbstractUploader = LocalUploader(base_path=server_info.upload_path)
 
-    if backend == "sftp":
-        return SftpUploader(
+    elif backend == "sftp":
+        uploader = SftpUploader(
             host=server_info.upload_host,
             port=server_info.upload_port,
             username=creds.get("username", ""),
@@ -32,8 +34,8 @@ def get_uploader(
             key_path=creds.get("key_path", ""),
         )
 
-    if backend == "rsync":
-        return RsyncUploader(
+    elif backend == "rsync":
+        uploader = RsyncUploader(
             host=server_info.upload_host,
             username=creds.get("username", ""),
             remote_base=server_info.upload_path,
@@ -41,8 +43,8 @@ def get_uploader(
             key_path=creds.get("key_path", ""),
         )
 
-    if backend in ("s3", "minio"):
-        return S3Uploader(
+    elif backend in ("s3", "minio"):
+        uploader = S3Uploader(
             bucket=creds.get("bucket", ""),
             access_key=creds.get("access_key", ""),
             secret_key=creds.get("secret_key", ""),
@@ -50,9 +52,8 @@ def get_uploader(
             region=creds.get("region", "us-east-1"),
         )
 
-    if backend == "vds_nginx":
-        # nginx static: upload via sftp to its path
-        return SftpUploader(
+    elif backend == "vds_nginx":
+        uploader = SftpUploader(
             host=server_info.upload_host,
             port=server_info.upload_port,
             username=creds.get("username", ""),
@@ -60,7 +61,18 @@ def get_uploader(
             key_path=creds.get("key_path", ""),
         )
 
-    raise UnsupportedBackendError(f"Unknown backend: {backend!r}")
+    else:
+        raise UnsupportedBackendError(f"Unknown backend: {backend!r}")
+
+    if mirror_root and getattr(server_info, "name", ""):
+        uploader = MirrorUploader(
+            uploader,
+            mirror_root=mirror_root,
+            server_name=server_info.name,
+            upload_base=server_info.upload_path,
+        )
+
+    return uploader
 
 
 def upload_single_file(
@@ -68,9 +80,10 @@ def upload_single_file(
     rel_path: str,
     server_info,  # VideoStorageInfo | StorageServer (duck-typed)
     creds: dict,
+    mirror_root: str = "",
 ) -> None:
     """Upload one file to storage. Uses rel_path for local backend, full path for remote."""
-    uploader = get_uploader(server_info, creds)
+    uploader = get_uploader(server_info, creds, mirror_root=mirror_root)
     uploader.connect()
     try:
         is_local = server_info.backend.lower() == "local"

@@ -167,7 +167,7 @@ class BulkWorker(QThread):
         poster_path: Path | None = None
         if screens:
             # Re-capture the middle frame at full source resolution (not the downscaled screenshot)
-            count = cfg.screenshot_count or 1
+            count = self._config.screenshot_count or 1
             interval = probe.duration / (count + 1)
             mid_t = interval * (len(screens) // 2 + 1)
             poster_path = temp / "poster.webp"
@@ -678,7 +678,7 @@ class BulkWorker(QThread):
             if not files or not storage_info:
                 return True
             creds = cfg.get_server_creds(storage_info.id)
-            uploader = get_uploader(storage_info, creds)
+            uploader = get_uploader(storage_info, creds, mirror_root=cfg.mirror_dir)
             base = storage_info.upload_path.rstrip("/")
             is_local = storage_info.backend.lower() == "local"
             remote_base = base if is_local else f"{base}/{storage_path}"

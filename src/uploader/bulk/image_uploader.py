@@ -142,14 +142,14 @@ def upload_image_to_storage(
     """
     # Apply upload_path override when backend has empty/relative upload_path
     raw_path = storage_server.upload_path or ""
-    is_abs = raw_path.startswith("/mnt/") or (len(raw_path) > 1 and raw_path[1] == ":")
+    is_abs = raw_path.startswith("/") or (len(raw_path) > 1 and raw_path[1] == ":")
     if not is_abs and config.default_image_server_upload_path:
         base_override = config.default_image_server_upload_path.rstrip("/")
         new_path = f"{base_override}/{raw_path}" if raw_path else base_override
         storage_server = storage_server.model_copy(update={"upload_path": new_path})
 
     creds = config.get_server_creds(storage_server.id)
-    uploader = get_uploader(storage_server, creds)
+    uploader = get_uploader(storage_server, creds, mirror_root=config.mirror_dir)
     is_local = storage_server.backend.lower() == "local"
 
     if is_local:

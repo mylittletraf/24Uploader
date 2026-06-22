@@ -63,11 +63,28 @@ class UploadStep(WizardStep):
         file_group = QGroupBox("Текущий файл")
         fl_layout = QVBoxLayout(file_group)
         self._file_label = QLabel("—")
+        fl_layout.addWidget(self._file_label)
+        file_bar_row = QHBoxLayout()
         self._file_bar = QProgressBar()
         self._file_bar.setRange(0, 100)
-        fl_layout.addWidget(self._file_label)
-        fl_layout.addWidget(self._file_bar)
+        self._speed_label = QLabel("—")
+        self._speed_label.setFixedWidth(90)
+        self._speed_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        file_bar_row.addWidget(self._file_bar)
+        file_bar_row.addWidget(self._speed_label)
+        fl_layout.addLayout(file_bar_row)
         layout.addWidget(file_group)
+
+        overall_group = QGroupBox("Общий прогресс")
+        ov_layout = QHBoxLayout(overall_group)
+        self._overall_bar = QProgressBar()
+        self._overall_bar.setRange(0, 100)
+        self._overall_size_label = QLabel("—")
+        self._overall_size_label.setFixedWidth(130)
+        self._overall_size_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        ov_layout.addWidget(self._overall_bar)
+        ov_layout.addWidget(self._overall_size_label)
+        layout.addWidget(overall_group)
 
         btn_row = QHBoxLayout()
         self._start_btn = QPushButton("▶ Загрузить и зарегистрировать")
@@ -87,6 +104,9 @@ class UploadStep(WizardStep):
     def _on_start(self) -> None:
         self._start_btn.setEnabled(False)
         self._done = False
+        self._overall_bar.setValue(0)
+        self._overall_size_label.setText("—")
+        self._speed_label.setText("—")
         for lbl in self._stage_labels.values():
             lbl.setText("○ " + lbl.text().lstrip("●○✓✗ ").strip())
 
@@ -95,6 +115,8 @@ class UploadStep(WizardStep):
         self._worker.file_started.connect(self._on_file_started)
         self._worker.file_progress.connect(self._on_file_progress)
         self._worker.file_finished.connect(self._on_file_finished)
+        self._worker.upload_speed.connect(self._on_upload_speed)
+        self._worker.overall_progress.connect(self._on_overall_progress)
         self._worker.all_finished.connect(self._on_all_finished)
         self._worker.error.connect(self._on_error)
         self._worker.log_line.connect(self._log.append_line)
@@ -112,6 +134,7 @@ class UploadStep(WizardStep):
     def _on_file_started(self, filename: str) -> None:
         self._file_label.setText(filename)
         self._file_bar.setValue(0)
+        self._speed_label.setText("—")
 
     def _on_file_progress(self, filename: str, sent: int, total: int) -> None:
         if total > 0:
@@ -119,7 +142,23 @@ class UploadStep(WizardStep):
 
     def _on_file_finished(self, filename: str) -> None:
         self._file_bar.setValue(100)
+        self._speed_label.setText("—")
         self._log.append_line(f"✓ {filename}")
+
+    def _on_upload_speed(self, bps: float) -> None:
+        if bps >= 1024 * 1024:
+            self._speed_label.setText(f"{bps / 1048576:.1f} МБ/с")
+        elif bps >= 1024:
+            self._speed_label.setText(f"{bps / 1024:.0f} КБ/с")
+        else:
+            self._speed_label.setText(f"{bps:.0f} Б/с")
+
+    def _on_overall_progress(self, done: int, total: int) -> None:
+        if total > 0:
+            self._overall_bar.setValue(int(done * 100 / total))
+            self._overall_size_label.setText(
+                f"{done / 1048576:.1f} / {total / 1048576:.1f} МБ"
+            )
 
     def _on_all_finished(self, status: str, message: str) -> None:
         if status == "ready":

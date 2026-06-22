@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 def _apply_upload_path_override(storage_info, override_base: str):
     """Prepend override_base when upload_path is empty or relative (backend misconfigured)."""
     raw = storage_info.upload_path or ""
-    is_abs = raw.startswith("/mnt/") or (len(raw) > 1 and raw[1] == ":")
+    is_abs = raw.startswith("/") or (len(raw) > 1 and raw[1] == ":")
     if not is_abs and override_base:
         base = override_base.rstrip("/")
         new_path = f"{base}/{raw}" if raw else base
@@ -43,13 +43,15 @@ def _apply_upload_path_override(storage_info, override_base: str):
 
 
 class UploadWorker(QThread):
-    file_started = Signal(str)
-    file_progress = Signal(str, int, int)   # filename, bytes_sent, total
-    file_finished = Signal(str)
-    stage_changed = Signal(str)             # "create" | "upload" | "complete" | "verify"
-    all_finished = Signal(str, str)         # status, message
-    error = Signal(str)
-    log_line = Signal(str)
+    file_started     = Signal(str)
+    file_progress    = Signal(str, int, int)  # filename, bytes_sent, total
+    file_finished    = Signal(str)
+    stage_changed    = Signal(str)            # "create" | "upload" | "complete" | "verify"
+    upload_speed     = Signal(float)          # bytes/sec
+    overall_progress = Signal(int, int)       # bytes_done, bytes_total
+    all_finished     = Signal(str, str)       # status, message
+    error            = Signal(str)
+    log_line         = Signal(str)
 
     def __init__(
         self,
@@ -214,14 +216,19 @@ class UploadWorker(QThread):
         # ---- Upload files ----------------------------------------------------
         self.stage_changed.emit("upload")
 
+        total_bytes = (
+            sum(f.stat().st_size for f, _ in files_video) +
+            sum(f.stat().st_size for f, _ in files_image)
+        )
+        bytes_completed = [0]
+
         def _upload_batch(files: list[tuple[Path, str]], storage_info) -> bool:
             if not files or not storage_info:
                 return True
             creds = cfg.get_server_creds(storage_info.id)
-            uploader = get_uploader(storage_info, creds)
+            uploader = get_uploader(storage_info, creds, mirror_root=cfg.mirror_dir)
             try:
                 uploader.connect()
-                # Destination = upload_path / storage_path  (per spec §10)
                 base = storage_info.upload_path.rstrip("/")
                 if storage_path and not base.endswith(storage_path):
                     remote_base = f"{base}/{storage_path}"
@@ -233,8 +240,6 @@ class UploadWorker(QThread):
                 uploader.makedirs(remote_base)
                 created_dirs: set[str] = {remote_base}
                 for local_path, rel in files:
-                    # For SFTP/rsync: full server path. For local: base already set in uploader,
-                    # pass only rel so LocalUploader copies to base/rel correctly.
                     if is_local:
                         remote = rel
                     else:
@@ -246,7 +251,19 @@ class UploadWorker(QThread):
                     fname = local_path.name
                     self.log_line.emit(f"→ {rel}  ({local_path.stat().st_size // 1024} КБ)")
                     self.file_started.emit(fname)
-                    self._upload_with_retry(uploader, local_path, remote, fname)
+                    t0 = time.monotonic()
+                    base_done = bytes_completed[0]
+
+                    def _cb(sent: int, total: int, _t0=t0, _base=base_done, _fname=fname) -> None:
+                        self.file_progress.emit(_fname, sent, total)
+                        elapsed = time.monotonic() - _t0
+                        if elapsed > 0.05:
+                            self.upload_speed.emit(sent / elapsed)
+                        if total_bytes > 0:
+                            self.overall_progress.emit(_base + sent, total_bytes)
+
+                    self._upload_with_retry(uploader, local_path, remote, fname, _cb)
+                    bytes_completed[0] += local_path.stat().st_size
                     self.file_finished.emit(fname)
             finally:
                 uploader.disconnect()
@@ -372,14 +389,10 @@ class UploadWorker(QThread):
             else:
                 self.all_finished.emit(verify_resp.status, f"Статус: {verify_resp.status}")
 
-    def _upload_with_retry(self, uploader, local_path: Path, remote_path: str, label: str) -> None:
+    def _upload_with_retry(self, uploader, local_path: Path, remote_path: str, label: str, progress_cb=None) -> None:
         for attempt in range(1, UPLOAD_RETRY_ATTEMPTS + 1):
             try:
-                uploader.upload_file(
-                    local_path,
-                    remote_path,
-                    progress_cb=lambda sent, total, lbl=label: self.file_progress.emit(lbl, sent, total),
-                )
+                uploader.upload_file(local_path, remote_path, progress_cb=progress_cb)
                 return
             except UploadError as e:
                 if attempt >= UPLOAD_RETRY_ATTEMPTS:
@@ -407,10 +420,12 @@ class BulkUploadWorker(QThread):
     Poster used is taken from video.poster_path (the one the user selected).
     """
 
-    progress        = Signal(str, float)   # stage, pct
-    log_line        = Signal(str)
-    video_published = Signal(int)          # local queue video_id on success
-    error           = Signal(int, str)     # local queue video_id, message
+    progress         = Signal(str, float)   # stage, pct
+    upload_speed     = Signal(float)        # bytes/sec
+    overall_progress = Signal(int, int)     # bytes_done, bytes_total
+    log_line         = Signal(str)
+    video_published  = Signal(int)          # local queue video_id on success
+    error            = Signal(int, str)     # local queue video_id, message
 
     def __init__(
         self,
@@ -442,10 +457,7 @@ class BulkUploadWorker(QThread):
             return
 
         actor = self._queue.get_actor_by_id(video.actor_id)
-        api_actor_id = actor.api_actor_id if actor else None
-        if api_actor_id is None:
-            self.error.emit(vid_id, "Актёр не создан на сервере")
-            return
+        api_actor_id: int | None = actor.api_actor_id if actor else None
 
         temp = Path(video.temp_dir)
 
@@ -505,7 +517,7 @@ class BulkUploadWorker(QThread):
         ext_id: str,
         encode_results: dict,
         poster_path: Path | None,
-        api_actor_id: int,
+        api_actor_id: int | None,
         tag_ids: list[int],
         category_ids: list[int],
         translations: dict,
@@ -527,7 +539,7 @@ class BulkUploadWorker(QThread):
             image_storage_id=cfg.default_image_server_id,
             tags=tag_ids,
             categories=category_ids,
-            actors=[api_actor_id],
+            actors=[api_actor_id] if api_actor_id is not None else [],
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
             translations=[
@@ -620,16 +632,26 @@ class BulkUploadWorker(QThread):
             files_image.append((poster_path, "poster.webp"))
 
         total_files = max(len(files_video) + len(files_image), 1)
+        total_bytes = (
+            sum(f.stat().st_size for f, _ in files_video) +
+            sum(f.stat().st_size for f, _ in files_image)
+        )
         done = [0]
+        bytes_completed = [0]
 
         def _upload_batch(files: list[tuple[Path, str]], storage_info) -> None:
             if not files or not storage_info:
                 return
-            creds       = cfg.get_server_creds(storage_info.id)
-            uploader    = get_uploader(storage_info, creds)
-            base        = storage_info.upload_path.rstrip("/")
-            is_local    = storage_info.backend.lower() == "local"
-            remote_base = base if is_local else f"{base}/{storage_path}"
+            creds    = cfg.get_server_creds(storage_info.id)
+            uploader = get_uploader(storage_info, creds, mirror_root=cfg.mirror_dir)
+            base     = storage_info.upload_path.rstrip("/")
+            is_local = storage_info.backend.lower() == "local"
+            if is_local:
+                remote_base = base
+            elif storage_path and not base.endswith(storage_path):
+                remote_base = f"{base}/{storage_path}"
+            else:
+                remote_base = base
             uploader.connect()
             try:
                 uploader.makedirs(remote_base)
@@ -641,7 +663,19 @@ class BulkUploadWorker(QThread):
                         uploader.makedirs(parent)
                         created_dirs.add(parent)
                     self.log_line.emit(f"→ {rel}")
-                    self._upload_file(uploader, local_path, remote)
+                    t0 = time.monotonic()
+                    base_done = bytes_completed[0]
+
+                    def _cb(sent: int, total: int, _t0=t0, _base=base_done) -> None:
+                        elapsed = time.monotonic() - _t0
+                        if elapsed > 0.05:
+                            self.upload_speed.emit(sent / elapsed)
+                        if total_bytes > 0:
+                            self.overall_progress.emit(_base + sent, total_bytes)
+                        self.progress.emit("upload", (_base + sent) / max(total_bytes, 1))
+
+                    self._upload_file(uploader, local_path, remote, _cb)
+                    bytes_completed[0] += local_path.stat().st_size
                     done[0] += 1
                     self.progress.emit("upload", done[0] / total_files)
             finally:
@@ -702,10 +736,10 @@ class BulkUploadWorker(QThread):
 
         return True
 
-    def _upload_file(self, uploader, local_path: Path, remote: str) -> None:
+    def _upload_file(self, uploader, local_path: Path, remote: str, progress_cb=None) -> None:
         for attempt in range(1, UPLOAD_RETRY_ATTEMPTS + 1):
             try:
-                uploader.upload_file(local_path, remote)
+                uploader.upload_file(local_path, remote, progress_cb=progress_cb)
                 return
             except UploadError:
                 if attempt >= UPLOAD_RETRY_ATTEMPTS:

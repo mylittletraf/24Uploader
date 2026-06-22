@@ -335,7 +335,7 @@ class AddActorDialog(QDialog):
             img.thumbnail((1920, 1080), Image.LANCZOS)
             img.save(str(tmp), "WEBP", quality=85)
             creds = self._config.get_server_creds(server.id) if self._config else {}
-            upload_single_file(tmp, rel_path, server, creds)
+            upload_single_file(tmp, rel_path, server, creds, mirror_root=self._config.mirror_dir if self._config else "")
             return server.id, rel_path
         finally:
             try:

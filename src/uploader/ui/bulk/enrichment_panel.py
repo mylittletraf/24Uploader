@@ -574,7 +574,7 @@ class _PosterUploadWorker(QThread):
                 variants = prepare_poster_variants(self._poster_path, tmp_dir)
 
                 creds      = self._config.get_server_creds(server.id)
-                uploader   = get_uploader(server, creds)
+                uploader   = get_uploader(server, creds, mirror_root=self._config.mirror_dir)
                 base       = server.upload_path.rstrip("/")
                 is_local   = server.backend.lower() == "local"
                 remote_dir = base if is_local else f"{base}/{storage_path}"

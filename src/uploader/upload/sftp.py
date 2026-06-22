@@ -33,10 +33,22 @@ class SftpUploader(AbstractUploader):
         self._ssh = paramiko.SSHClient()
         self._ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         kwargs: dict = {"hostname": self._host, "port": self._port, "username": self._username}
+
         if self._key_path:
             kwargs["key_filename"] = self._key_path
         else:
+            ssh_config = self._load_ssh_config()
+            host_cfg = ssh_config.lookup(self._host)
+            if "identityfile" in host_cfg:
+                kwargs["key_filename"] = host_cfg["identityfile"]
+            if not self._username and "user" in host_cfg:
+                kwargs["username"] = host_cfg["user"]
+            if "port" in host_cfg and self._port == 22:
+                kwargs["port"] = int(host_cfg["port"])
+
+        if self._password:
             kwargs["password"] = self._password
+
         try:
             self._ssh.connect(**kwargs)
             self._sftp = self._ssh.open_sftp()
@@ -45,16 +57,29 @@ class SftpUploader(AbstractUploader):
         except Exception as e:
             raise UploadError(f"SFTP connect failed: {e}") from e
 
+    @staticmethod
+    def _load_ssh_config() -> paramiko.SSHConfig:
+        cfg = paramiko.SSHConfig()
+        config_path = Path.home() / ".ssh" / "config"
+        if config_path.exists():
+            with config_path.open() as f:
+                cfg.parse(f)
+        return cfg
+
     def makedirs(self, remote_dir: str) -> None:
         assert self._sftp
-        parts = PurePosixPath(remote_dir).parts
-        current = ""
-        for part in parts:
-            current = f"{current}/{part}" if current else part
+        accumulated = ""
+        for part in PurePosixPath(remote_dir).parts:
+            if part == "/":
+                accumulated = "/"
+            elif accumulated in ("", "/"):
+                accumulated = f"{accumulated}{part}"
+            else:
+                accumulated = f"{accumulated}/{part}"
             try:
-                self._sftp.stat(current)
+                self._sftp.stat(accumulated)
             except FileNotFoundError:
-                self._sftp.mkdir(current)
+                self._sftp.mkdir(accumulated)
 
     def upload_file(
         self,

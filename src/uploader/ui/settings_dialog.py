@@ -209,31 +209,51 @@ class SettingsDialog(QDialog):
         v_layout = QVBoxLayout(video_group)
         self._settings_video_list = QListWidget()
         self._settings_video_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self._settings_video_list.currentRowChanged.connect(self._on_video_server_row_changed)
         v_layout.addWidget(self._settings_video_list)
         layout.addWidget(video_group)
 
-        vid_path_form = QFormLayout()
+        vid_form = QFormLayout()
+        vid_key_row = QHBoxLayout()
+        self._video_key_edit = QLineEdit()
+        self._video_key_edit.setPlaceholderText("Путь к SSH-ключу, напр. C:/Users/user/.ssh/uploader_ed25519")
+        vid_key_btn = QPushButton("...")
+        vid_key_btn.setFixedWidth(30)
+        vid_key_btn.clicked.connect(self._browse_video_key)
+        vid_key_row.addWidget(self._video_key_edit)
+        vid_key_row.addWidget(vid_key_btn)
+        vid_form.addRow("SSH ключ:", vid_key_row)
         self._video_upload_path_edit = QLineEdit()
         self._video_upload_path_edit.setPlaceholderText(
             "Базовый путь (если API вернул относительный), напр. /mnt/d/content или D:/content"
         )
-        vid_path_form.addRow("Upload path (override):", self._video_upload_path_edit)
-        layout.addLayout(vid_path_form)
+        vid_form.addRow("Upload path (override):", self._video_upload_path_edit)
+        layout.addLayout(vid_form)
 
         image_group = QGroupBox("Image-сервер по умолчанию (для обложек актёров/тегов)")
         i_layout = QVBoxLayout(image_group)
         self._settings_image_list = QListWidget()
         self._settings_image_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self._settings_image_list.currentRowChanged.connect(self._on_image_server_row_changed)
         i_layout.addWidget(self._settings_image_list)
         layout.addWidget(image_group)
 
-        img_path_form = QFormLayout()
+        img_form = QFormLayout()
+        img_key_row = QHBoxLayout()
+        self._image_key_edit = QLineEdit()
+        self._image_key_edit.setPlaceholderText("Путь к SSH-ключу, напр. C:/Users/user/.ssh/uploader_ed25519")
+        img_key_btn = QPushButton("...")
+        img_key_btn.setFixedWidth(30)
+        img_key_btn.clicked.connect(self._browse_image_key)
+        img_key_row.addWidget(self._image_key_edit)
+        img_key_row.addWidget(img_key_btn)
+        img_form.addRow("SSH ключ:", img_key_row)
         self._image_upload_path_edit = QLineEdit()
         self._image_upload_path_edit.setPlaceholderText(
             "Базовый путь (если API вернул относительный), напр. /mnt/d/content или D:/content"
         )
-        img_path_form.addRow("Upload path (override):", self._image_upload_path_edit)
-        layout.addLayout(img_path_form)
+        img_form.addRow("Upload path (override):", self._image_upload_path_edit)
+        layout.addLayout(img_form)
 
         self._servers_status = QLabel("")
         layout.addWidget(self._servers_status)
@@ -245,6 +265,30 @@ class SettingsDialog(QDialog):
         layout.addStretch()
         self._load_servers()
         return w
+
+    def _on_video_server_row_changed(self, row: int) -> None:
+        if 0 <= row < len(self._video_servers):
+            creds = self._config.get_server_creds(self._video_servers[row].id)
+            self._video_key_edit.setText(creds.get("key_path", ""))
+
+    def _on_image_server_row_changed(self, row: int) -> None:
+        offset = 1  # first item is "— Не выбирать"
+        idx = row - offset
+        if 0 <= idx < len(self._image_servers):
+            creds = self._config.get_server_creds(self._image_servers[idx].id)
+            self._image_key_edit.setText(creds.get("key_path", ""))
+        else:
+            self._image_key_edit.clear()
+
+    def _browse_video_key(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите SSH-ключ", "", "All files (*)")
+        if path:
+            self._video_key_edit.setText(path)
+
+    def _browse_image_key(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Выберите SSH-ключ", "", "All files (*)")
+        if path:
+            self._image_key_edit.setText(path)
 
     def _load_servers(self) -> None:
         self._servers_status.setText("Загрузка серверов...")
@@ -263,6 +307,8 @@ class SettingsDialog(QDialog):
             self._settings_video_list.addItem(item)
             if s.id == saved_id:
                 self._settings_video_list.setCurrentRow(i)
+                creds = self._config.get_server_creds(s.id)
+                self._video_key_edit.setText(creds.get("key_path", ""))
         self._servers_status.setText("")
 
     def _on_settings_image_loaded(self, servers: list) -> None:
@@ -376,6 +422,19 @@ class SettingsDialog(QDialog):
         form.addRow("Рабочая папка (temp):", row)
         form.addRow(QLabel("Оставьте пустым для %APPDATA%/24Uploader/temp"))
 
+        mirror_row = QHBoxLayout()
+        self._mirror_dir_edit = QLineEdit()
+        mirror_btn = QPushButton("...")
+        mirror_btn.setFixedWidth(30)
+        mirror_btn.clicked.connect(self._browse_mirror)
+        mirror_row.addWidget(self._mirror_dir_edit)
+        mirror_row.addWidget(mirror_btn)
+        form.addRow("Локальное зеркало:", mirror_row)
+        form.addRow(QLabel(
+            "Копирует файлы в <папка>/<сервер>/… параллельно с загрузкой.\n"
+            "Оставьте пустым для отключения."
+        ))
+
         return w
 
     # ------------------------------------------------------------------ load/save
@@ -425,6 +484,7 @@ class SettingsDialog(QDialog):
         self._wm_opacity.setValue(wm.opacity)
 
         self._temp_dir_edit.setText(cfg.temp_dir)
+        self._mirror_dir_edit.setText(cfg.mirror_dir)
         self._video_upload_path_edit.setText(cfg.default_video_server_upload_path)
         self._image_upload_path_edit.setText(cfg.default_image_server_upload_path)
 
@@ -464,6 +524,7 @@ class SettingsDialog(QDialog):
             opacity=self._wm_opacity.value(),
         )
         cfg.temp_dir = self._temp_dir_edit.text()
+        cfg.mirror_dir = self._mirror_dir_edit.text().strip()
 
         renditions = [720, 480]
         if self._render_1080.isChecked():
@@ -474,13 +535,21 @@ class SettingsDialog(QDialog):
             row = self._settings_video_list.currentRow()
             if 0 <= row < len(self._video_servers):
                 cfg.default_video_server_id = self._video_servers[row].id
+                creds = cfg.get_server_creds(self._video_servers[row].id)
+                creds["key_path"] = self._video_key_edit.text().strip()
+                cfg.set_server_creds(self._video_servers[row].id, creds)
             else:
                 cfg.default_video_server_id = None
         cfg.default_video_server_upload_path = self._video_upload_path_edit.text().strip()
 
         if self._image_servers:
             item = self._settings_image_list.currentItem()
-            cfg.default_image_server_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+            server_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+            cfg.default_image_server_id = server_id
+            if server_id is not None:
+                creds = cfg.get_server_creds(server_id)
+                creds["key_path"] = self._image_key_edit.text().strip()
+                cfg.set_server_creds(server_id, creds)
         cfg.default_image_server_upload_path = self._image_upload_path_edit.text().strip()
 
         cfg.save()
@@ -495,3 +564,8 @@ class SettingsDialog(QDialog):
         path = QFileDialog.getExistingDirectory(self, "Выберите рабочую папку")
         if path:
             self._temp_dir_edit.setText(path)
+
+    def _browse_mirror(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Выберите папку для локального зеркала")
+        if path:
+            self._mirror_dir_edit.setText(path)

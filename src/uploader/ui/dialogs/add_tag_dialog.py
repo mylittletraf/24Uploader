@@ -327,7 +327,7 @@ class AddTagDialog(QDialog):
                 t = _tmp()
                 img_preview.save(str(t), "WEBP", quality=85)
                 preview_rel = f"{folder}/{slug}/preview.webp"
-                upload_single_file(t, preview_rel, server, creds)
+                upload_single_file(t, preview_rel, server, creds, mirror_root=self._config.mirror_dir if self._config else "")
 
             # OG source: explicit picker → its file; otherwise → same source as preview
             og_source = og_path or preview_path
@@ -337,7 +337,7 @@ class AddTagDialog(QDialog):
                 t = _tmp()
                 img_og.save(str(t), "WEBP", quality=85)
                 og_rel = f"{folder}/{slug}/og.webp"
-                upload_single_file(t, og_rel, server, creds)
+                upload_single_file(t, og_rel, server, creds, mirror_root=self._config.mirror_dir if self._config else "")
 
             return server.id, preview_rel, og_rel
         finally:

@@ -84,6 +84,7 @@ class AppConfig:
     default_video_server_upload_path: str = ""
     default_image_server_id: int | None = None
     default_image_server_upload_path: str = ""
+    mirror_dir: str = ""
 
     _path: Path = field(default_factory=lambda: _config_dir() / "config.json", init=False, repr=False)
 
@@ -151,6 +152,7 @@ class AppConfig:
             raw_is = data.get("default_image_server_id")
             cfg.default_image_server_id = int(raw_is) if raw_is is not None else None
             cfg.default_image_server_upload_path = data.get("default_image_server_upload_path", "")
+            cfg.mirror_dir = data.get("mirror_dir", "")
             return cfg
         except Exception as e:
             log.warning("Config load error (%s), using defaults", e)

@@ -491,14 +491,15 @@ class _ImageUploadWorker(QThread):
 
     def run(self) -> None:
         try:
-            # Get image storage server
+            # Get image storage server — prefer the one configured in settings
             servers = self._api.get_storage_servers(server_type="image")
             if not servers:
                 servers = self._api.get_storage_servers(server_type="video")
             if not servers:
                 self.error.emit(self._role, "Нет доступных image storage серверов")
                 return
-            server = servers[0]
+            preferred_id = self._config.default_image_server_id if self._config else None
+            server = next((s for s in servers if s.id == preferred_id), servers[0])
 
             with tempfile.NamedTemporaryFile(suffix=".webp", delete=False) as tmp:
                 out_path = Path(tmp.name)
