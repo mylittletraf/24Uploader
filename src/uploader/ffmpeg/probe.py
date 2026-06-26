@@ -22,6 +22,9 @@ class ProbeResult:
     audio_bitrate: int | None
     container: str
     file_size: int            # bytes
+    effective_width: int = 0
+    effective_height: int = 0
+    is_vertical: bool = False
 
 
 def run_ffprobe(path: str) -> ProbeResult:
@@ -69,10 +72,36 @@ def run_ffprobe(path: str) -> ProbeResult:
     audio_channels = int(audio.get("channels", 0)) if audio else None
     audio_bitrate = int(audio.get("bit_rate", 0)) if audio else None
 
+    w = int(video.get("width", 0))
+    h = int(video.get("height", 0))
+
+    # Detect rotation from container tag and Display Matrix side_data
+    rotate = 0
+    tags = video.get("tags") or {}
+    try:
+        rotate = int(tags.get("rotate", 0))
+    except (ValueError, TypeError):
+        pass
+    if rotate == 0:
+        for sd in video.get("side_data_list") or []:
+            if "rotation" in sd:
+                try:
+                    rotate = int(float(sd["rotation"]))
+                except (ValueError, TypeError):
+                    pass
+                break
+
+    if abs(rotate % 360) in (90, 270):
+        effective_w, effective_h = h, w
+    else:
+        effective_w, effective_h = w, h
+
+    is_vertical = effective_h > effective_w
+
     return ProbeResult(
         duration=duration,
-        width=int(video.get("width", 0)),
-        height=int(video.get("height", 0)),
+        width=w,
+        height=h,
         fps=fps,
         video_codec=video.get("codec_name", ""),
         video_bitrate=video_bitrate,
@@ -81,4 +110,7 @@ def run_ffprobe(path: str) -> ProbeResult:
         audio_bitrate=audio_bitrate,
         container=fmt.get("format_name", ""),
         file_size=int(fmt.get("size", 0)),
+        effective_width=effective_w,
+        effective_height=effective_h,
+        is_vertical=is_vertical,
     )

@@ -299,6 +299,9 @@ class AddActorDialog(QDialog):
         loader = _AttrLoader(self._api, server_id)
         loader.signals.done.connect(self._on_attrs_loaded)
         loader.signals.image_server.connect(self._on_image_server_loaded)
+        # Multi-emit loader (done per kind + image_server) — pin for its lifetime so
+        # PySide6 can't GC its signals object mid-flight (0xC0000005).
+        self._attr_loader = loader
         QThreadPool.globalInstance().start(loader)
 
     def _on_attrs_loaded(self, kind: str, tags: object) -> None:

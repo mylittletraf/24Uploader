@@ -1134,6 +1134,9 @@ class EntityEditorPanel(QWidget):
             lambda kind, tags: self._attr_pickers[kind].load_items(tags)
             if kind in self._attr_pickers else None
         )
+        # AttrLoader emits `done` once per kind — pin for its lifetime so PySide6 can't
+        # GC its signals object mid-flight (0xC0000005).
+        self._attr_loader = loader
         QThreadPool.globalInstance().start(loader)
 
     def _load_taxonomy(self) -> None:

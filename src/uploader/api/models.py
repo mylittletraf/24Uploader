@@ -51,6 +51,7 @@ class VideoCreateRequest(BaseModel):
     estimated_images_size_bytes: int = 0
     translations: list[dict] = Field(default_factory=list)
     is_publish: bool = False
+    is_vertical: bool = False
 
 
 class ExpectedFiles(BaseModel):
@@ -104,6 +105,7 @@ class CompleteUploadRequest(BaseModel):
     renditions: list[RenditionInfo] = Field(default_factory=list)
     assets: list[AssetInfo] = Field(default_factory=list)
     is_publish: bool = False
+    is_vertical: bool | None = None
 
 
 class CompleteUploadResponse(BaseModel):

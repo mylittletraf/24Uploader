@@ -105,8 +105,12 @@ class AttrPicker(QWidget):
         self._combo.blockSignals(False)
 
     def _refresh(self) -> None:
+        # Keep the loader alive until its queued signal is delivered, otherwise PySide6
+        # may GC the signals QObject mid-flight → access violation (0xC0000005).
         loader = _SingleAttrLoader(self._api, self._kind)
         loader.signals.loaded.connect(self.load_items)
+        loader.signals.loaded.connect(lambda *_a: setattr(self, "_loader_ref", None))
+        self._loader_ref = loader
         QThreadPool.globalInstance().start(loader)
 
     def _add_new(self) -> None:

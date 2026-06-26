@@ -6,10 +6,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QProgressBar,
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +57,14 @@ class _PublishAllWorker(QThread):
         self._api    = api
 
     def run(self) -> None:
+        import logging as _logging
+        try:
+            self._run()
+        except Exception:
+            _logging.getLogger(__name__).exception("_PublishAllWorker: unhandled exception")
+            self.finished_all.emit(0, len(self._videos))
+
+    def _run(self) -> None:
         from uploader.api.models import CompleteUploadRequest
         from uploader.workers.upload_worker import BulkUploadWorker
         from uploader.bulk.queue import VIDEO_STATUS_READY
@@ -135,6 +147,94 @@ class _ActorModeDialog(QDialog):
         self.accept()
 
 
+class _ActorNameReviewDialog(QDialog):
+    """
+    Review and edit actor names before import.
+
+    Shows a table with one row per folder that contains videos:
+    - Include checkbox (uncheck to skip that folder)
+    - Folder name (read-only, tooltip with full path)
+    - Actor name (editable — double-click to edit)
+    - Video count (read-only)
+    """
+
+    def __init__(self, scans: list, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Проверка имён актёров перед импортом")
+        self.setMinimumWidth(720)
+        self.setMinimumHeight(420)
+        self._scans = scans
+        self._checkboxes: list[QCheckBox] = []
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            "Проверьте и при необходимости отредактируйте имена актёров.\n"
+            "Двойной клик по имени — редактировать. Снимите галку — пропустить папку."
+        ))
+
+        self._table = QTableWidget(len(scans), 4)
+        self._table.setHorizontalHeaderLabels(["✓", "Папка", "Имя актёра", "Видео"])
+        self._table.verticalHeader().setVisible(False)
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked | QTableWidget.EditTrigger.SelectedClicked)
+
+        hdr = self._table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self._table.setColumnWidth(0, 32)
+        self._table.setColumnWidth(3, 56)
+
+        for row, scan in enumerate(scans):
+            # Column 0 — include checkbox
+            chk = QCheckBox()
+            chk.setChecked(True)
+            chk_container = QWidget()
+            chk_layout = QHBoxLayout(chk_container)
+            chk_layout.addWidget(chk)
+            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chk_layout.setContentsMargins(0, 0, 0, 0)
+            self._table.setCellWidget(row, 0, chk_container)
+            self._checkboxes.append(chk)
+
+            # Column 1 — folder name (read-only)
+            folder_item = QTableWidgetItem(scan.folder_path.name)
+            folder_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            folder_item.setToolTip(str(scan.folder_path))
+            self._table.setItem(row, 1, folder_item)
+
+            # Column 2 — actor name (editable)
+            name_item = QTableWidgetItem(scan.actor_name)
+            self._table.setItem(row, 2, name_item)
+
+            # Column 3 — video count (read-only)
+            count_item = QTableWidgetItem(str(len(scan.video_files)))
+            count_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._table.setItem(row, 3, count_item)
+
+        layout.addWidget(self._table)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def get_results(self) -> list[tuple]:
+        """Return (scan, actor_name) for every checked row."""
+        out = []
+        for row, (scan, chk) in enumerate(zip(self._scans, self._checkboxes)):
+            if not chk.isChecked():
+                continue
+            name_item = self._table.item(row, 2)
+            name = (name_item.text().strip() if name_item else "").strip() or scan.actor_name
+            out.append((scan, name))
+        return out
+
+
 class BulkPanel(QWidget):
     """Main panel for bulk folder-based video upload."""
 
@@ -192,6 +292,10 @@ class BulkPanel(QWidget):
         tl = QHBoxLayout(toolbar)
         tl.setContentsMargins(8, 6, 8, 6)
         tl.setSpacing(6)
+
+        add_videos_btn = QPushButton("＋ Добавить видео")
+        add_videos_btn.clicked.connect(self._on_add_videos)
+        tl.addWidget(add_videos_btn)
 
         add_btn = QPushButton("＋ Добавить папки")
         add_btn.clicked.connect(self._on_add_folders)
@@ -304,6 +408,35 @@ class BulkPanel(QWidget):
 
     # ------------------------------------------------------------------ actions
 
+    def _on_add_videos(self) -> None:
+        """Add individual video files without folder/actor structure."""
+        from PySide6.QtWidgets import QFileDialog
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Выбрать видеофайлы", "",
+            "Видео (*.mp4 *.mkv *.mov *.avi *.wmv *.flv *.webm *.m4v *.ts *.mts *.m2ts);;Все файлы (*)"
+        )
+        if not files:
+            return
+        no_actor = self._queue.upsert_actor(
+            folder_path=BULK_NO_ACTOR_FOLDER,
+            name=BULK_NO_ACTOR_NAME,
+            info_attrs={},
+        )
+        added = 0
+        skipped = 0
+        for f in files:
+            result = self._queue.add_video(no_actor.id, f)
+            if result is not None:
+                added += 1
+            else:
+                skipped += 1
+        self._refresh_queue()
+        if added or skipped:
+            msg = f"Добавлено: {added}"
+            if skipped:
+                msg += f"\nПропущено (уже в очереди): {skipped}"
+            QMessageBox.information(self, "Добавлено", msg)
+
     def _on_add_folders(self) -> None:
         """Open folder browser — user selects the PARENT folder containing actor folders."""
         parent_dir = QFileDialog.getExistingDirectory(
@@ -320,9 +453,18 @@ class BulkPanel(QWidget):
             return
 
         parent = Path(parent_dir)
-        candidates = [p for p in parent.iterdir() if p.is_dir()]
-        if not candidates:
+        from uploader.bulk.scanner import VIDEO_EXTS
+        parent_has_videos = any(
+            f.is_file() and f.suffix.lower() in VIDEO_EXTS
+            for f in parent.iterdir()
+        )
+        if parent_has_videos:
+            # Selected folder itself contains videos — treat it as a single actor folder
             candidates = [parent]
+        else:
+            candidates = [p for p in parent.iterdir() if p.is_dir()]
+            if not candidates:
+                candidates = [parent]
 
         self._import_folders(candidates, use_folder_name=mode_dlg.use_folder_name)
 
@@ -332,13 +474,26 @@ class BulkPanel(QWidget):
         skipped = 0
 
         if use_folder_name:
-            for scan in results:
-                if not scan.video_files:
-                    skipped += 1
-                    continue
+            valid = [s for s in results if s.video_files]
+            empty_count = len(results) - len(valid)
+            if not valid:
+                QMessageBox.information(
+                    self, "Нет видео",
+                    "В выбранных папках не найдено видеофайлов."
+                )
+                return
+
+            review_dlg = _ActorNameReviewDialog(valid, self)
+            if not review_dlg.exec():
+                return
+
+            approved = review_dlg.get_results()
+            skipped = empty_count + (len(valid) - len(approved))  # empty + unchecked
+
+            for scan, name in approved:
                 actor = self._queue.upsert_actor(
                     folder_path=str(scan.folder_path),
-                    name=scan.actor_name,
+                    name=name,
                     info_attrs=scan.info_attrs,
                 )
                 for vf in scan.video_files:
@@ -362,7 +517,7 @@ class BulkPanel(QWidget):
         if added or skipped:
             msg = f"Добавлено видео: {added}"
             if skipped:
-                msg += f"\nПропущено папок без видео: {skipped}"
+                msg += f"\nПропущено папок: {skipped}"
             QMessageBox.information(self, "Импорт завершён", msg)
 
     # ------------------------------------------------------------------ targeted operations
@@ -537,13 +692,20 @@ class BulkPanel(QWidget):
     # ------------------------------------------------------------------ worker callbacks
 
     def _on_video_screenshots_ready(self, vid_id: int) -> None:
-        """Reload enrichment panel if this video is currently selected."""
+        """Reload enrichment panel poster when screenshots become available."""
+        video = self._queue.get_video(vid_id)
+        if video is None:
+            return
         if self._selected_video_id == vid_id:
             self._enrichment_panel.save_current()
+            # Re-fetch after save in case DB was updated by save
             video = self._queue.get_video(vid_id)
             if video:
                 self._enrichment_panel.load_video(video)
                 self._right_stack.setCurrentIndex(0)
+        else:
+            # Not currently visible — just update poster preview if the video is open
+            pass
 
     def _on_video_published(self, vid_id: int) -> None:
         self._queue.delete_video(vid_id)
@@ -564,6 +726,8 @@ class BulkPanel(QWidget):
         self._update_global_bar()
 
     def _on_videos_delete_requested(self, vid_ids: list) -> None:
+        # Save unsaved text of the currently open video before any delete
+        self._enrichment_panel.save_current()
         for vid_id in list(vid_ids):
             self._queue.delete_video(vid_id)
             self._queue_widget.remove_video(vid_id)

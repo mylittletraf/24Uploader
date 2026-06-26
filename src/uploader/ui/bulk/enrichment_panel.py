@@ -6,16 +6,20 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, QRunnable, QThread, QThreadPool, QTimer, Signal
+
+_AUTOSAVE_INTERVAL_MS = 30_000  # save unsaved text every 30 seconds
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -79,6 +83,45 @@ class _CaptureTask(QRunnable):
             self.signals.error.emit(str(e))
 
 
+class _CropDetectTask(QRunnable):
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self.signals = _CaptureSignals()  # reuse done/error Signal pair
+        self._path = path
+
+    def run(self) -> None:
+        try:
+            from uploader.ffmpeg.crop import detect_crop
+            self.signals.done.emit(detect_crop(self._path) or "")
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
+
+
+def _fmt_bytes(b: int) -> str:
+    if b >= 1_073_741_824:
+        return f"{b / 1_073_741_824:.1f} ГБ"
+    return f"{b / 1_048_576:.0f} МБ"
+
+
+class _ProbeSignals(QObject):
+    done = Signal(object)  # ProbeResult | None
+
+
+class _ProbeTask(QRunnable):
+    def __init__(self, path: str, token: int) -> None:
+        super().__init__()
+        self.signals = _ProbeSignals()
+        self._path = path
+        self.token = token
+
+    def run(self) -> None:
+        try:
+            from uploader.ffmpeg.probe import run_ffprobe
+            self.signals.done.emit(run_ffprobe(self._path))
+        except Exception:
+            self.signals.done.emit(None)
+
+
 # ── Poster picker dialog ─────────────────────────────────────────────────────
 
 class PosterPickerDialog(QDialog):
@@ -105,6 +148,7 @@ class PosterPickerDialog(QDialog):
         self._result_path: Path | None = None
 
         self._frame_temp: str | None = None
+        self._tasks: set = set()  # retain capture runnables until their signal fires
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(400)
@@ -235,7 +279,15 @@ class PosterPickerDialog(QDialog):
         task = _CaptureTask(self._video_path, t, self._frame_temp, width=_PREVIEW_W)
         task.signals.done.connect(self._on_preview_ready)
         task.signals.error.connect(lambda msg: self._frame_status.setText(f"⚠ {msg[:60]}"))
+        self._retain(task)
         QThreadPool.globalInstance().start(task)
+
+    def _retain(self, task) -> None:
+        self._tasks.add(task)
+        for _name in ("done", "error"):
+            s = getattr(task.signals, _name, None)
+            if s is not None:
+                s.connect(lambda *_a, _t=task: self._tasks.discard(_t))
 
     def _on_preview_ready(self, path: str) -> None:
         px = QPixmap(path)
@@ -252,6 +304,7 @@ class PosterPickerDialog(QDialog):
         task = _CaptureTask(self._video_path, float(self._slider.value()), tmp, width=None)
         task.signals.done.connect(lambda p: self._write_poster_from(p))
         task.signals.error.connect(lambda msg: self._frame_status.setText(f"Ошибка: {msg}"))
+        self._retain(task)
         QThreadPool.globalInstance().start(task)
 
     # ── Custom image ─────────────────────────────────────────────────────────
@@ -330,8 +383,13 @@ class _LocalVideoPreview(QWidget):
         self._video_frame = QFrame()
         self._video_frame.setFixedSize(320, 180)
         self._video_frame.setStyleSheet("background:#000;")
+        # WA_NativeWindow gives a stable HWND for VLC's set_hwnd().
+        # WA_PaintOnScreen is deliberately NOT set: it disables Qt double-buffering
+        # for this widget and requires a custom paintEngine(); without one, force-repaints
+        # during QScrollArea scrolling dereference an invalid paint engine and crash the
+        # process with an access violation (0xC0000005). VLC renders into the HWND directly,
+        # so it does not need this flag.
         self._video_frame.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
-        self._video_frame.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen)
         self._stack.addWidget(self._video_frame)  # index 1
 
         root.addWidget(self._stack, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -725,7 +783,41 @@ class EnrichmentPanel(QWidget):
         self._tag_id_kind: dict[int, str] = {}  # tag_id → api_kind (built after taxonomy loads)
         self._tag_kind_widgets: dict[str, SearchableMultiSelect] = {}
         self._studio_items: list = []  # TagItem list, kept for studio auto-detection
+        self._current_crop_filter: str = ""
+        # Holds QRunnable tasks alive until their cross-thread signal is delivered.
+        # Without this, PySide6 GCs the runnable's `signals` QObject (sometimes on the
+        # pool thread) while a queued QMetaCallEvent still references it → use-after-free
+        # → access violation (0xC0000005) in app.exec().
+        self._running_tasks: set = set()
         self._build_ui()
+
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(_AUTOSAVE_INTERVAL_MS)
+        self._autosave_timer.timeout.connect(self.save_current)
+        self._autosave_timer.start()
+
+    # ------------------------------------------------------------------ task lifetime
+
+    def _keep(self, task) -> None:
+        """Retain a one-shot QRunnable until any of its result signals fires.
+
+        The release slot is connected last and runs in the *main* thread (the signal is
+        queued across threads), so the task — and its `signals` QObject — stay alive until
+        the event is safely processed here, then are dropped on the main thread.
+        """
+        self._running_tasks.add(task)
+
+        def _release(*_a, _t=task) -> None:
+            self._running_tasks.discard(_t)
+
+        sig = getattr(task, "signals", None)
+        for _name in ("done", "error", "loaded"):
+            s = getattr(sig, _name, None)
+            if s is not None:
+                try:
+                    s.connect(_release)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------ UI
 
@@ -746,6 +838,9 @@ class EnrichmentPanel(QWidget):
             lambda pos: self._show_studio_context_menu(self._title_lbl.mapToGlobal(pos))
         )
         self._root.addWidget(self._title_lbl)
+
+        # File info (resolution/duration) is shown in the queue list, not here.
+        # Renditions are configured globally in Settings, not per-video.
 
         # Actor attributes — collapsible section
         self._actor_attrs_container = QWidget()
@@ -774,7 +869,6 @@ class EnrichmentPanel(QWidget):
         self._actor_attr_content = QGroupBox()
         actor_attr_layout = QVBoxLayout(self._actor_attr_content)
         actor_attr_layout.setSpacing(4)
-        from PySide6.QtWidgets import QFormLayout
         attr_form = QFormLayout()
         attr_form.setVerticalSpacing(4)
         for kind, label in ATTR_FIELDS:
@@ -805,16 +899,35 @@ class EnrichmentPanel(QWidget):
         pg.addWidget(pick_btn)
         self._root.addWidget(poster_group)
 
+        # Vertical video flag + crop detection
+        self._vertical_cb = QCheckBox("Вертикальное видео (Shorts / 9:16)")
+        self._vertical_cb.stateChanged.connect(self._on_vertical_changed)
+        self._root.addWidget(self._vertical_cb)
+
+        self._crop_cb = QCheckBox("Убрать чёрные полосы (pillarbox/letterbox)")
+        self._crop_cb.setEnabled(False)
+        self._crop_cb.stateChanged.connect(self._on_crop_changed)
+        self._root.addWidget(self._crop_cb)
+
+        self._crop_lbl = QLabel("")
+        self._crop_lbl.setStyleSheet("color: #8b949e; font-size: 11px; padding-left: 20px;")
+        self._root.addWidget(self._crop_lbl)
+
         # Metadata tabs per language
         meta_group = QGroupBox("Метаданные")
         mg = QVBoxLayout(meta_group)
         self._lang_tabs = QTabWidget()
-        self._title_edits: dict[str, "QLineEdit"] = {}
-        self._slug_edits: dict[str, "QLineEdit"] = {}
+        self._title_edits: dict[str, QLineEdit] = {}
+        self._slug_edits: dict[str, QLineEdit] = {}
         self._slug_manual: dict[str, bool] = {}
         self._desc_edits: dict[str, QTextEdit] = {}
+        self._seo_title_edits: dict[str, QLineEdit] = {}
+        self._seo_desc_edits: dict[str, QLineEdit] = {}
+        self._seo_h1_edits: dict[str, QLineEdit] = {}
+        self._seo_title_manual: dict[str, bool] = {}
+        self._seo_desc_manual: dict[str, bool] = {}
+        self._seo_h1_manual: dict[str, bool] = {}
         for code, label in _LANGUAGES:
-            from PySide6.QtWidgets import QFormLayout, QLineEdit
             tab = QWidget()
             fl = QFormLayout(tab)
             title_edit = QLineEdit()
@@ -825,13 +938,46 @@ class EnrichmentPanel(QWidget):
             desc_edit = QTextEdit()
             desc_edit.setMaximumHeight(80)
             fl.addRow("Описание:", desc_edit)
+            # SEO fields
+            seo_group = QGroupBox("SEO")
+            seo_fl = QFormLayout(seo_group)
+            seo_fl.setVerticalSpacing(3)
+            seo_title_edit = QLineEdit()
+            seo_title_edit.setPlaceholderText("авто из названия")
+            seo_fl.addRow("SEO-заголовок:", seo_title_edit)
+            seo_desc_edit = QLineEdit()
+            seo_desc_edit.setPlaceholderText("авто из описания (до 160 симв.)")
+            seo_fl.addRow("SEO-описание:", seo_desc_edit)
+            seo_h1_edit = QLineEdit()
+            seo_h1_edit.setPlaceholderText("авто из названия")
+            seo_fl.addRow("H1:", seo_h1_edit)
+            fl.addRow(seo_group)
             self._title_edits[code] = title_edit
             self._slug_edits[code] = slug_edit
             self._slug_manual[code] = False
             self._desc_edits[code] = desc_edit
+            self._seo_title_edits[code] = seo_title_edit
+            self._seo_desc_edits[code] = seo_desc_edit
+            self._seo_h1_edits[code] = seo_h1_edit
+            self._seo_title_manual[code] = False
+            self._seo_desc_manual[code] = False
+            self._seo_h1_manual[code] = False
             self._lang_tabs.addTab(tab, label)
             title_edit.textChanged.connect(lambda text, c=code: self._auto_slug(c, text))
+            title_edit.textChanged.connect(lambda text, c=code: self._auto_seo_title(c, text))
             slug_edit.textEdited.connect(lambda text, c=code: self._slug_manual.__setitem__(c, bool(text.strip())))
+            desc_edit.textChanged.connect(lambda c=code: self._auto_seo_desc(
+                c, self._desc_edits[c].toPlainText()
+            ))
+            seo_title_edit.textEdited.connect(
+                lambda text, c=code: self._seo_title_manual.__setitem__(c, bool(text))
+            )
+            seo_desc_edit.textEdited.connect(
+                lambda text, c=code: self._seo_desc_manual.__setitem__(c, bool(text))
+            )
+            seo_h1_edit.textEdited.connect(
+                lambda text, c=code: self._seo_h1_manual.__setitem__(c, bool(text))
+            )
         mg.addWidget(self._lang_tabs)
         self._root.addWidget(meta_group)
 
@@ -920,6 +1066,25 @@ class EnrichmentPanel(QWidget):
             se.setText(slugify(text))
             se.blockSignals(False)
 
+    def _auto_seo_title(self, code: str, text: str) -> None:
+        if not self._seo_title_manual.get(code):
+            e = self._seo_title_edits[code]
+            e.blockSignals(True)
+            e.setText(text)
+            e.blockSignals(False)
+        if not self._seo_h1_manual.get(code):
+            e = self._seo_h1_edits[code]
+            e.blockSignals(True)
+            e.setText(text)
+            e.blockSignals(False)
+
+    def _auto_seo_desc(self, code: str, text: str) -> None:
+        if not self._seo_desc_manual.get(code):
+            e = self._seo_desc_edits[code]
+            e.blockSignals(True)
+            e.setText(text[:160])
+            e.blockSignals(False)
+
     def load_video(self, video: BulkVideo) -> None:
         self._current_video = video
         name = Path(video.file_path).name
@@ -930,6 +1095,28 @@ class EnrichmentPanel(QWidget):
         self._set_poster_preview(video.poster_path)
         self._preview.load_file(video.file_path)
 
+        # Vertical flag: use stored value if set, else auto-detect from probe
+        iv = video.is_vertical
+        if iv is None:
+            try:
+                from uploader.ffmpeg.probe import run_ffprobe as _probe
+                iv = _probe(video.file_path).is_vertical
+            except Exception:
+                iv = False
+        self._vertical_cb.blockSignals(True)
+        self._vertical_cb.setChecked(bool(iv))
+        self._vertical_cb.blockSignals(False)
+
+        # Crop filter
+        self._current_crop_filter = video.crop_filter or ""
+        self._crop_cb.setEnabled(bool(iv))
+        self._crop_cb.blockSignals(True)
+        self._crop_cb.setChecked(bool(self._current_crop_filter))
+        self._crop_cb.blockSignals(False)
+        self._crop_lbl.setText(
+            f"Обнаружено: {self._current_crop_filter}" if self._current_crop_filter else ""
+        )
+
         for code, _ in _LANGUAGES:
             tr = video.translations.get(code, {})
             existing_slug = tr.get("slug", "")
@@ -938,6 +1125,16 @@ class EnrichmentPanel(QWidget):
             if existing_slug:
                 self._slug_edits[code].setText(existing_slug)
             self._desc_edits[code].setPlainText(tr.get("description", ""))
+            # Restore SEO fields
+            seo_t = tr.get("seo_title", "")
+            seo_d = tr.get("seo_description", "")
+            seo_h = tr.get("seo_h1", "")
+            self._seo_title_manual[code] = bool(seo_t)
+            self._seo_desc_manual[code] = bool(seo_d)
+            self._seo_h1_manual[code] = bool(seo_h)
+            self._seo_title_edits[code].setText(seo_t)
+            self._seo_desc_edits[code].setText(seo_d)
+            self._seo_h1_edits[code].setText(seo_h)
 
         # Distribute tag_ids to the correct kind widgets using the lookup map
         kind_ids: dict[str, list[int]] = {k: [] for k, _ in _TAG_KINDS}
@@ -1002,6 +1199,48 @@ class EnrichmentPanel(QWidget):
             else:
                 self._fetch_api_actor(actor.api_actor_id)
 
+    # ------------------------------------------------------------------ vertical / crop
+
+    def _on_vertical_changed(self) -> None:
+        is_v = self._vertical_cb.isChecked()
+        self._crop_cb.setEnabled(is_v)
+        if not is_v:
+            self._crop_cb.setChecked(False)
+            self._current_crop_filter = ""
+            self._crop_lbl.setText("")
+
+    def _on_crop_changed(self) -> None:
+        if not self._crop_cb.isChecked():
+            self._current_crop_filter = ""
+            self._crop_lbl.setText("")
+            return
+        vid = self._current_video
+        if not vid:
+            return
+        self._crop_lbl.setText("Обнаружение чёрных полос…")
+        self._crop_cb.setEnabled(False)
+        task = _CropDetectTask(vid.file_path)
+        task.signals.done.connect(self._on_crop_detected)
+        task.signals.error.connect(self._on_crop_error)
+        self._keep(task)
+        QThreadPool.globalInstance().start(task)
+
+    def _on_crop_detected(self, crop: str) -> None:
+        self._crop_cb.setEnabled(True)
+        if crop:
+            self._current_crop_filter = crop
+            self._crop_lbl.setText(f"Обнаружено: {crop}")
+        else:
+            self._current_crop_filter = ""
+            self._crop_lbl.setText("Чёрные полосы не обнаружены")
+            self._crop_cb.blockSignals(True)
+            self._crop_cb.setChecked(False)
+            self._crop_cb.blockSignals(False)
+
+    def _on_crop_error(self, msg: str) -> None:
+        self._crop_cb.setEnabled(True)
+        self._crop_lbl.setText(f"Ошибка: {msg[:80]}")
+
     def _apply_actor_values(self, actor) -> None:
         src = self._pending_api_attrs if self._pending_api_attrs else actor.info_attrs
         for kind, _ in ATTR_FIELDS:
@@ -1033,6 +1272,7 @@ class EnrichmentPanel(QWidget):
 
         task = _Task(self._api, api_actor_id)
         task.signals.done.connect(self._on_api_actor_loaded)
+        self._keep(task)
         QThreadPool.globalInstance().start(task)
 
     def _on_api_actor_loaded(self, actor) -> None:
@@ -1128,8 +1368,11 @@ class EnrichmentPanel(QWidget):
 
     def _load_attr_tag_lists(self) -> None:
         from PySide6.QtCore import QThreadPool
+        # AttrLoader emits `done` 6 times (once per kind), so it can't be released on first
+        # emit; created once at startup, so just pin it to the panel for its whole lifetime.
         loader = AttrLoader(self._api)
         loader.signals.done.connect(self._on_attr_kind_loaded)
+        self._attr_loader = loader
         QThreadPool.globalInstance().start(loader)
 
     def _on_taxonomy_loaded(self) -> None:
@@ -1263,7 +1506,18 @@ class EnrichmentPanel(QWidget):
             slug  = self._slug_edits[code].text().strip() or slugify(title)
             desc  = self._desc_edits[code].toPlainText().strip()
             if title or desc:
-                translations[code] = {"title": title, "slug": slug, "description": desc}
+                tr: dict = {"title": title, "slug": slug, "description": desc}
+                seo_t = self._seo_title_edits[code].text().strip()
+                seo_d = self._seo_desc_edits[code].text().strip()
+                seo_h = self._seo_h1_edits[code].text().strip()
+                if seo_t:
+                    tr["seo_title"] = seo_t
+                if seo_d:
+                    tr["seo_description"] = seo_d
+                if seo_h:
+                    tr["seo_h1"] = seo_h
+                translations[code] = tr
+        crop_filter = self._current_crop_filter if self._crop_cb.isChecked() else ""
         self._queue.update_video(
             vid.id,
             translations=translations,
@@ -1271,6 +1525,8 @@ class EnrichmentPanel(QWidget):
             category_ids=self._cats_widget.selected_ids(),
             studio_ids=self._studios_widget.selected_ids(),
             actor_ids=self._actors_widget.selected_ids(),
+            is_vertical=self._vertical_cb.isChecked(),
+            crop_filter=crop_filter,
         )
         if vid.api_video_id:
             self._patch_api(vid.api_video_id)
@@ -1335,6 +1591,8 @@ class EnrichmentPanel(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         vid_id = vid.id
+        # Clear state before emitting so that any downstream save_current() is a no-op
+        # (the video is being deleted — nothing to preserve).
         self._current_video = None
         self._title_lbl.setText("<b>Редактирование видео</b>")
         self.video_delete_requested.emit(vid_id)
@@ -1364,22 +1622,27 @@ class EnrichmentPanel(QWidget):
             title = self._title_edits[code].text().strip()
             desc = self._desc_edits[code].toPlainText().strip()
             if title or desc:
-                translations.append({"language": code, "title": title, "description": desc})
-        payload: dict = {"translations": translations}  # always replace, even with []
-        tag_ids = [tid for w in self._tag_kind_widgets.values() for tid in w.selected_ids()]
-        cat_ids = self._cats_widget.selected_ids()
-        studio_ids = self._studios_widget.selected_ids()
-        if tag_ids:
-            payload["tags"] = tag_ids
-        if cat_ids:
-            payload["categories"] = cat_ids
-        if studio_ids:
-            payload["studios"] = studio_ids
-        actor_ids = self._actors_widget.selected_ids()
-        if actor_ids:
-            payload["actors"] = actor_ids
-        if payload:
-            try:
-                self._api.patch_video(api_video_id, payload)
-            except Exception as e:
-                log.warning("patch_video failed: %s", e)
+                tr: dict = {"language": code, "title": title, "description": desc}
+                seo_t = self._seo_title_edits[code].text().strip()
+                seo_d = self._seo_desc_edits[code].text().strip()
+                seo_h = self._seo_h1_edits[code].text().strip()
+                if seo_t:
+                    tr["seo_title"] = seo_t
+                if seo_d:
+                    tr["seo_description"] = seo_d
+                if seo_h:
+                    tr["seo_h1"] = seo_h
+                translations.append(tr)
+        # Always send the full lists (even when empty) so that de-selecting everything
+        # actually clears tags/categories/studios/actors on the server.
+        payload: dict = {
+            "translations": translations,
+            "tags": [tid for w in self._tag_kind_widgets.values() for tid in w.selected_ids()],
+            "categories": self._cats_widget.selected_ids(),
+            "studios": self._studios_widget.selected_ids(),
+            "actors": self._actors_widget.selected_ids(),
+        }
+        try:
+            self._api.patch_video(api_video_id, payload)
+        except Exception as e:
+            log.warning("patch_video failed: %s", e)

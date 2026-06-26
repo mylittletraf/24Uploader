@@ -10,7 +10,12 @@ _CORNER_EXPR: dict[str, tuple[str, str]] = {
 }
 
 
-def build_filter_complex(height: int, wm: WatermarkConfig) -> str | None:
+def build_filter_complex(
+    height: int,
+    wm: WatermarkConfig,
+    is_vertical: bool = False,
+    crop: str = "",
+) -> str | None:
     """Return filter_complex string for watermark overlay, or None if disabled."""
     if not wm.enabled or not wm.path:
         return None
@@ -27,15 +32,17 @@ def build_filter_complex(height: int, wm: WatermarkConfig) -> str | None:
     opacity_part = f"colorchannelmixer=aa={wm.opacity:.3f}" if wm.opacity < 1.0 else ""
 
     wm_chain = f"format=rgba,{scale_part}{opacity_part}" if (scale_part or opacity_part) else "format=rgba"
-    # clean up trailing comma
     wm_chain = wm_chain.rstrip(",")
 
+    base_scale = f"scale={height}:-2" if is_vertical else f"scale=-2:{height}"
+    base_filter = f"{crop},{base_scale}" if crop else base_scale
     return (
-        f"[0:v]scale=-2:{height}[base];"
+        f"[0:v]{base_filter}[base];"
         f"[1:v]{wm_chain}[wm];"
         f"[base][wm]overlay={x_expr}:{y_expr}"
     )
 
 
-def vf_scale(height: int) -> str:
-    return f"scale=-2:{height}"
+def vf_scale(height: int, is_vertical: bool = False, crop: str = "") -> str:
+    scale = f"scale={height}:-2" if is_vertical else f"scale=-2:{height}"
+    return f"{crop},{scale}" if crop else scale

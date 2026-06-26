@@ -8,7 +8,13 @@ class FrameCaptureError(Exception):
     pass
 
 
-def capture_frame(input_path: str, time_sec: float, output_path: str, width: int | None = 1280) -> None:
+def capture_frame(
+    input_path: str,
+    time_sec: float,
+    output_path: str,
+    width: int | None = 1280,
+    crop: str = "",
+) -> None:
     """Extract a single frame at time_sec. Pass width=None to keep source resolution."""
     cmd = [
         "ffmpeg", "-y",
@@ -17,7 +23,10 @@ def capture_frame(input_path: str, time_sec: float, output_path: str, width: int
         "-frames:v", "1",
     ]
     if width is not None:
-        cmd += ["-vf", f"scale={width}:-2"]
+        vf = f"{crop},scale={width}:-2" if crop else f"scale={width}:-2"
+        cmd += ["-vf", vf]
+    elif crop:
+        cmd += ["-vf", crop]
     cmd.append(output_path)
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)

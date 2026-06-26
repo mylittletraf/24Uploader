@@ -98,6 +98,9 @@ class ServersStep(WizardStep):
                 else self._image_status.setText(msg)
             )
         )
+        # Multi-emit loader (video/image fire separately) — pin for its lifetime so
+        # PySide6 can't GC its signals object mid-flight (0xC0000005).
+        self._servers_loader = loader
         QThreadPool.globalInstance().start(loader)
 
     def _on_video_loaded(self, servers: list[StorageServer]) -> None:

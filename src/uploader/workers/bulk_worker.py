@@ -30,7 +30,7 @@ from uploader.bulk.queue import (
 )
 from uploader.config import AppConfig
 from uploader.constants import MANDATORY_RENDITIONS, UPLOAD_RETRY_ATTEMPTS, UPLOAD_RETRY_BASE_DELAY
-from uploader.ffmpeg.encoder import build_rendition_cmd
+from uploader.ffmpeg.encoder import build_rendition_cmd, filter_renditions
 from uploader.ffmpeg.hls import build_master_playlist, build_rendition_hls_cmd
 from uploader.ffmpeg.pool import EncodeError, EncodeJob, EncodePool
 from uploader.ffmpeg.probe import ProbeError, ProbeResult, run_ffprobe
@@ -116,6 +116,14 @@ class BulkWorker(QThread):
             self._fail(v.id, "Пропущено пользователем (конфликт имени актёра)")
 
     def run(self) -> None:
+        try:
+            self._run()
+        except Exception:
+            log.exception("BulkWorker: unhandled exception")
+        finally:
+            self.batch_finished.emit()
+
+    def _run(self) -> None:
         if self._target_vid_ids is not None:
             for vid_id in self._target_vid_ids:
                 if self._cancelled:
@@ -130,8 +138,6 @@ class BulkWorker(QThread):
                 if video is None:
                     break
                 self._process_video(video)
-
-        self.batch_finished.emit()
 
     # ------------------------------------------------------------------ per-video
 
@@ -158,11 +164,25 @@ class BulkWorker(QThread):
 
         # 4. Generate external_id from file path hash
         ext_id = hashlib.md5(video.file_path.encode()).hexdigest()
-        self._queue.update_video(vid_id, external_id=ext_id)
+        # Store auto-detected orientation (only if not already set by user override)
+        video = self._queue.get_video(vid_id)  # reload to pick up any UI-set is_vertical
+        if video is None:
+            return
+        if video.is_vertical is None:
+            self._queue.update_video(vid_id, is_vertical=probe.is_vertical, external_id=ext_id)
+        else:
+            self._queue.update_video(vid_id, external_id=ext_id)
+
+        # Effective is_vertical: user override takes priority, else probe auto-detect
+        is_vertical = video.is_vertical if video.is_vertical is not None else probe.is_vertical
+        crop = video.crop_filter or ""
 
         # 5. Screenshots first (fast, from source) — user can pick poster while encoding
         screens_dir = temp / "screens"
-        self._generate_screenshots(vid_id, video.file_path, probe, screens_dir)
+        self._generate_screenshots(
+            vid_id, video.file_path, probe, screens_dir,
+            is_vertical=is_vertical, crop=crop,
+        )
         screens = sorted(screens_dir.glob("*.webp")) if screens_dir.exists() else []
         poster_path: Path | None = None
         if screens:
@@ -173,7 +193,7 @@ class BulkWorker(QThread):
             poster_path = temp / "poster.webp"
             try:
                 from uploader.ffmpeg.frame_capture import capture_frame
-                capture_frame(video.file_path, mid_t, str(poster_path), width=None)
+                capture_frame(video.file_path, mid_t, str(poster_path), width=None, crop=crop)
             except Exception:
                 import shutil
                 shutil.copy(screens[len(screens) // 2], poster_path)
@@ -187,7 +207,11 @@ class BulkWorker(QThread):
         self._queue.update_video(vid_id, status=VIDEO_STATUS_ENCODING)
         self.video_status_changed.emit(vid_id, VIDEO_STATUS_ENCODING)
 
-        encode_results = self._encode(vid_id, video.file_path, probe, temp)
+        encode_results = self._encode(
+            vid_id, video.file_path, probe, temp,
+            is_vertical=is_vertical, crop=crop,
+            rendition_heights=video.rendition_heights or [],
+        )
         if encode_results is None:
             return
 
@@ -205,6 +229,10 @@ class BulkWorker(QThread):
         self._queue.update_video(vid_id, status=VIDEO_STATUS_UPLOADING)
         self.video_status_changed.emit(vid_id, VIDEO_STATUS_UPLOADING)
 
+        # Reload to pick up any enrichment (title/description/tags) the operator saved
+        # while the (long) encode was running — otherwise `video` here is stale.
+        video = self._queue.get_video(vid_id) or video
+
         ok = self._upload(
             vid_id=vid_id,
             file_path=video.file_path,
@@ -217,7 +245,10 @@ class BulkWorker(QThread):
             tag_ids=video.tag_ids,
             category_ids=video.category_ids,
             studio_ids=video.studio_ids,
+            translations=video.translations,
+            actor_ids=video.actor_ids,
             publish=True,
+            is_vertical=is_vertical,
         )
         if ok:
             self.video_published.emit(vid_id)
@@ -225,17 +256,20 @@ class BulkWorker(QThread):
     # ------------------------------------------------------------------ screenshots (pre-encode)
 
     def _generate_screenshots(
-        self, vid_id: int, source: str, probe, screens_dir: Path
+        self, vid_id: int, source: str, probe, screens_dir: Path,
+        *, is_vertical: bool = False, crop: str = "",
     ) -> None:
         """Generate screenshots from source before encoding so user can pick a poster."""
         cfg = self._config
         screens_dir.mkdir(parents=True, exist_ok=True)
+        screenshot_w = 720 if is_vertical else 1280
         screen_cmds = build_screenshots_cmd(
             input_path=source,
             output_dir=str(screens_dir),
             count=cfg.screenshot_count,
             duration=probe.duration,
-            width=1280,
+            width=screenshot_w,
+            crop=crop,
         )
         import subprocess as _sp
         for _lbl, cmd in screen_cmds:
@@ -414,8 +448,17 @@ class BulkWorker(QThread):
         source: str,
         probe: ProbeResult,
         temp: Path,
+        is_vertical: bool = False,
+        crop: str = "",
+        rendition_heights: list[int] | None = None,
     ) -> dict | None:
-        renditions = set(self._config.default_renditions) | MANDATORY_RENDITIONS
+        if rendition_heights:
+            renditions = set(rendition_heights) | MANDATORY_RENDITIONS
+        else:
+            renditions = set(self._config.default_renditions) | MANDATORY_RENDITIONS
+        # Never upscale: drop renditions larger than the source's short side.
+        short_side = probe.effective_width if is_vertical else probe.effective_height
+        renditions = filter_renditions(renditions, short_side)
         cfg = self._config
         wm = cfg.watermark if cfg.watermark.enabled else None
         duration = probe.duration
@@ -440,6 +483,8 @@ class BulkWorker(QThread):
                 nvenc_codec=cfg.nvenc_codec,
                 nvenc_multipass=cfg.nvenc_multipass,
                 use_nvdec=cfg.use_nvdec,
+                is_vertical=is_vertical,
+                crop=crop,
             )
             jobs.append(EncodeJob(label=f"{height}p", cmd=cmd, duration_sec=duration))
 
@@ -468,7 +513,7 @@ class BulkWorker(QThread):
         er_json: dict = {}
         for h, pr in encode_results.items():
             er_json[str(h)] = {
-                "width": pr.width, "height": h,
+                "width": pr.width, "height": pr.height,
                 "duration": pr.duration,
                 "video_bitrate": pr.video_bitrate,
                 "file_size": pr.file_size,
@@ -513,6 +558,8 @@ class BulkWorker(QThread):
                 nvenc_codec=cfg.nvenc_codec,
                 nvenc_multipass=cfg.nvenc_multipass,
                 use_nvdec=cfg.use_nvdec,
+                is_vertical=is_vertical,
+                crop=crop,
             )
             seg_jobs.append(EncodeJob(label=f"trailer_seg_{i}", cmd=cmd, duration_sec=cfg.trailer.segment_seconds))
 
@@ -554,16 +601,29 @@ class BulkWorker(QThread):
         tag_ids: list[int],
         category_ids: list[int],
         studio_ids: list[int] | None = None,
+        translations: dict | None = None,
+        actor_ids: list[int] | None = None,
         publish: bool = False,
+        is_vertical: bool = False,
     ) -> bool:
         cfg = self._config
         renditions_set = set(cfg.default_renditions) | MANDATORY_RENDITIONS
+        # Match the no-upscale filtering done at encode time so we reference only
+        # the renditions that were actually produced.
+        _short = probe.effective_width if is_vertical else probe.effective_height
+        renditions_set = filter_renditions(renditions_set, _short)
 
         from uploader.ffmpeg.trailer import trailer_duration
         t_dur = trailer_duration(cfg.trailer)
         est_video, est_images = estimate_total(
             renditions_set, probe.duration, t_dur, cfg.screenshot_count,
         )
+
+        # Primary (resolved) actor + any additional actors picked in the enrichment panel.
+        all_actors: list[int] = [] if api_actor_id < 0 else [api_actor_id]
+        for a in (actor_ids or []):
+            if a not in all_actors:
+                all_actors.append(a)
 
         # Create video record (minimal — metadata enriched later)
         req = VideoCreateRequest(
@@ -574,11 +634,24 @@ class BulkWorker(QThread):
             tags=tag_ids,
             categories=category_ids,
             studios=studio_ids or [],
-            actors=[] if api_actor_id < 0 else [api_actor_id],
+            actors=all_actors,
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
-            translations=[],  # placeholder title auto-assigned by backend
+            translations=[
+                {
+                    "language": lang,
+                    "title": tr.get("title", ""),
+                    "slug": tr.get("slug", "") or slugify(tr.get("title", "")),
+                    "description": tr.get("description", ""),
+                    **({"seo_title": tr["seo_title"]} if tr.get("seo_title") else {}),
+                    **({"seo_description": tr["seo_description"]} if tr.get("seo_description") else {}),
+                    **({"seo_h1": tr["seo_h1"]} if tr.get("seo_h1") else {}),
+                }
+                for lang, tr in (translations or {}).items()
+                if tr.get("title") or tr.get("description")
+            ],
             is_publish=False,
+            is_vertical=is_vertical,
         )
 
         try:
@@ -714,7 +787,7 @@ class BulkWorker(QThread):
             ts_size = sum(ts.stat().st_size for ts in temp.glob(f"seg_{h}_*.ts"))
             rendition_list.append(RenditionInfo(
                 quality=str(h), format="hls", filename=f"{h}.m3u8",
-                width=pr.width if pr else 0, height=h,
+                width=pr.width if pr else 0, height=pr.height if pr else h,
                 size_bytes=ts_size or (pr.file_size if pr else 0),
                 duration=int(pr.duration) if pr else 0,
                 bitrate=pr.video_bitrate if pr else 0,
@@ -742,7 +815,13 @@ class BulkWorker(QThread):
                 assets.append(AssetInfo(kind="screenshot", filename=s.name, relative_path=f"screens/{s.name}", size_bytes=s.stat().st_size, sort_order=i))
 
         try:
-            self._api.complete_upload(api_video_id, CompleteUploadRequest(renditions=rendition_list, assets=assets, is_publish=publish))
+            self._api.complete_upload(
+                api_video_id,
+                CompleteUploadRequest(
+                    renditions=rendition_list, assets=assets,
+                    is_publish=publish, is_vertical=is_vertical,
+                ),
+            )
         except Exception as e:
             self._fail(vid_id, f"Complete-upload error: {e}")
             return False

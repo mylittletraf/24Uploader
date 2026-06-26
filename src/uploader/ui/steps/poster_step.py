@@ -202,6 +202,8 @@ class PosterStep(WizardStep):
         task = _CaptureTask(self._session.source_path, t, self._frame_temp)
         task.signals.done.connect(self._on_preview_ready)
         task.signals.error.connect(self._on_preview_error)
+        from uploader.utils.qt_guard import retain
+        retain(self, task)
         QThreadPool.globalInstance().start(task)
 
     def _on_preview_ready(self, path: str) -> None:

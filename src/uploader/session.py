@@ -23,6 +23,8 @@ class UploadSession:
     poster_path: Path | None = None
     api_video_id: int | None = None
     final_status: str = ""
+    is_vertical: bool = False
+    crop_filter: str = ""          # e.g. 'crop=608:1080:656:0'; empty = no crop
 
     def reset(self) -> None:
         self.__init__()

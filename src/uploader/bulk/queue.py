@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS bulk_videos (
     actor_ids       TEXT    NOT NULL DEFAULT '[]',
     studio_ids      TEXT    NOT NULL DEFAULT '[]',
     translations_json TEXT  NOT NULL DEFAULT '{}',
+    is_vertical     INTEGER,
+    crop_filter     TEXT    NOT NULL DEFAULT '',
+    rendition_heights TEXT  NOT NULL DEFAULT '[]',
+    width           INTEGER,
+    height          INTEGER,
+    duration        REAL,
     created_at      TEXT    NOT NULL
 );
 
@@ -75,7 +81,13 @@ class BulkVideo:
     category_ids: list[int] = field(default_factory=list)
     actor_ids: list[int] = field(default_factory=list)
     studio_ids: list[int] = field(default_factory=list)
-    translations: dict = field(default_factory=dict)  # {lang: {title, description}}
+    translations: dict = field(default_factory=dict)  # {lang: {title, slug, description, seo_*}}
+    is_vertical: bool | None = None
+    crop_filter: str = ""
+    rendition_heights: list[int] = field(default_factory=list)  # empty = use config defaults
+    width: int | None = None
+    height: int | None = None
+    duration: float | None = None
     created_at: str = ""
 
     # Joined from actor
@@ -106,6 +118,12 @@ class BulkQueue:
                 for migration in (
                     "ALTER TABLE bulk_videos ADD COLUMN translations_json TEXT NOT NULL DEFAULT '{}'",
                     "ALTER TABLE bulk_videos ADD COLUMN studio_ids TEXT NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE bulk_videos ADD COLUMN is_vertical INTEGER",
+                    "ALTER TABLE bulk_videos ADD COLUMN crop_filter TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE bulk_videos ADD COLUMN rendition_heights TEXT NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE bulk_videos ADD COLUMN width INTEGER",
+                    "ALTER TABLE bulk_videos ADD COLUMN height INTEGER",
+                    "ALTER TABLE bulk_videos ADD COLUMN duration REAL",
                 ):
                     try:
                         conn.execute(migration)
@@ -208,13 +226,14 @@ class BulkQueue:
         allowed = {
             "status", "error", "external_id", "api_video_id", "temp_dir",
             "poster_path", "tag_ids", "category_ids", "actor_ids", "studio_ids",
-            "translations",
+            "translations", "is_vertical", "crop_filter", "rendition_heights",
+            "width", "height", "duration",
         }
         updates: dict[str, Any] = {}
         for k, v in kwargs.items():
             if k not in allowed:
                 raise ValueError(f"Unknown field: {k}")
-            if k in ("tag_ids", "category_ids", "actor_ids", "studio_ids"):
+            if k in ("tag_ids", "category_ids", "actor_ids", "studio_ids", "rendition_heights"):
                 v = json.dumps(v)
             elif k == "translations":
                 v = json.dumps(v)
@@ -346,6 +365,15 @@ def _row_to_video(row: sqlite3.Row) -> BulkVideo:
             translations["ru"] = {"title": ru_title or "", "description": ru_desc or ""}
         if en_title:
             translations["en"] = {"title": en_title, "description": ""}
+    raw_iv = row["is_vertical"] if "is_vertical" in keys else None
+    is_vertical: bool | None = None if raw_iv is None else bool(raw_iv)
+    crop_filter = (row["crop_filter"] if "crop_filter" in keys else "") or ""
+    rendition_heights: list[int] = json.loads(
+        (row["rendition_heights"] if "rendition_heights" in keys else None) or "[]"
+    )
+    width  = row["width"]  if "width"  in keys else None
+    height = row["height"] if "height" in keys else None
+    duration = row["duration"] if "duration" in keys else None
     return BulkVideo(
         id=row["id"],
         actor_id=row["actor_id"],
@@ -361,6 +389,12 @@ def _row_to_video(row: sqlite3.Row) -> BulkVideo:
         actor_ids=json.loads(row["actor_ids"] or "[]"),
         studio_ids=json.loads(row["studio_ids"] or "[]") if "studio_ids" in keys else [],
         translations=translations,
+        is_vertical=is_vertical,
+        crop_filter=crop_filter,
+        rendition_heights=rendition_heights,
+        width=width,
+        height=height,
+        duration=duration,
         created_at=row["created_at"],
         actor_name=row["actor_name"] if "actor_name" in keys else "",
         actor_folder=row["actor_folder"] if "actor_folder" in keys else "",

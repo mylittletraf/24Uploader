@@ -126,6 +126,9 @@ class TaxonomyStep(WizardStep):
         loader.signals.error.connect(
             lambda msg: log.warning("Taxonomy load error: %s", msg)
         )
+        # Multi-emit loader (tags/cats/actors fire separately) — pin a reference for its
+        # whole lifetime so PySide6 can't GC its signals object mid-flight (0xC0000005).
+        self._tax_loader = loader
         QThreadPool.globalInstance().start(loader)
 
     def _add_tag(self) -> None:

@@ -55,6 +55,8 @@ def build_segment_cmd(
     nvenc_codec: str = "h264",
     nvenc_multipass: bool = True,
     use_nvdec: bool = False,
+    is_vertical: bool = False,
+    crop: str = "",
 ) -> list[str]:
     use_nvenc = hw_encoder == "nvenc"
     video_codec = ("h264_nvenc" if nvenc_codec == "h264" else "hevc_nvenc") if use_nvenc else "libx264"
@@ -69,11 +71,11 @@ def build_segment_cmd(
         "-i", input_path,
     ]
 
-    wm_filter = build_filter_complex(TARGET_HEIGHT, watermark) if watermark else None
+    wm_filter = build_filter_complex(TARGET_HEIGHT, watermark, is_vertical, crop) if watermark else None
     if wm_filter:
         cmd += ["-i", watermark.path, "-filter_complex", wm_filter]
     else:
-        cmd += ["-vf", vf_scale(TARGET_HEIGHT)]
+        cmd += ["-vf", vf_scale(TARGET_HEIGHT, is_vertical, crop)]
 
     # -t must come AFTER all -i inputs so ffmpeg treats it as an output option
     cmd += ["-t", f"{duration:.3f}", "-c:v", video_codec]

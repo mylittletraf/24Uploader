@@ -4,6 +4,7 @@ import json
 import logging
 
 from PySide6.QtCore import Qt, QObject, QRunnable, QThreadPool, Signal
+from shiboken6 import isValid as _shiboken_isValid
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -293,9 +294,16 @@ class SettingsDialog(QDialog):
     def _load_servers(self) -> None:
         self._servers_status.setText("Загрузка серверов...")
         loader = _ServersLoader(self._api)
-        loader.signals.video_done.connect(self._on_settings_video_loaded)
-        loader.signals.image_done.connect(self._on_settings_image_loaded)
-        loader.signals.error.connect(lambda msg: self._servers_status.setText(f"Ошибка: {msg}"))
+        def _guarded(fn, _dlg=self):
+            def _cb(*args, **kwargs):
+                if _shiboken_isValid(_dlg):
+                    fn(*args, **kwargs)
+            return _cb
+        loader.signals.video_done.connect(_guarded(self._on_settings_video_loaded))
+        loader.signals.image_done.connect(_guarded(self._on_settings_image_loaded))
+        loader.signals.error.connect(
+            _guarded(lambda msg: self._servers_status.setText(f"Ошибка: {msg}"))
+        )
         QThreadPool.globalInstance().start(loader)
 
     def _on_settings_video_loaded(self, servers: list) -> None:

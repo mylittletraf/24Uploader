@@ -46,6 +46,13 @@ class EncodeWorker(QThread):
             self._pool.cancel_all()
 
     def run(self) -> None:
+        try:
+            self._run()
+        except Exception:
+            log.exception("EncodeWorker: unhandled exception")
+            self.error.emit("init", "Внутренняя ошибка кодировщика — подробности в логе")
+
+    def _run(self) -> None:
         session = self._session
         cfg = self._config
         temp = session.temp_dir
@@ -56,6 +63,8 @@ class EncodeWorker(QThread):
         wm = cfg.watermark if cfg.watermark.enabled else None
         probe: ProbeResult = session.probe_result
         duration = probe.duration
+        is_vertical = session.is_vertical
+        crop = session.crop_filter
 
         self._pool = EncodePool(max_workers=cfg.max_concurrent_encodes)
         encode_results: dict = {}
@@ -78,6 +87,8 @@ class EncodeWorker(QThread):
                 nvenc_codec=cfg.nvenc_codec,
                 nvenc_multipass=cfg.nvenc_multipass,
                 use_nvdec=cfg.use_nvdec,
+                is_vertical=is_vertical,
+                crop=crop,
             )
             jobs.append(EncodeJob(label=f"{height}p", cmd=cmd, duration_sec=duration))
 
@@ -156,6 +167,8 @@ class EncodeWorker(QThread):
                 nvenc_codec=cfg.nvenc_codec,
                 nvenc_multipass=cfg.nvenc_multipass,
                 use_nvdec=cfg.use_nvdec,
+                is_vertical=is_vertical,
+                crop=crop,
             )
             seg_jobs.append(EncodeJob(
                 label=f"trailer_seg_{i}",
@@ -193,13 +206,17 @@ class EncodeWorker(QThread):
         screens_dir.mkdir(exist_ok=True)
         max_h = max(session.selected_renditions, default=720)
         from uploader.constants import RENDITION_PRESETS
-        max_w = RENDITION_PRESETS[max_h].width if max_h in RENDITION_PRESETS else 1280
+        if is_vertical:
+            max_w = max_h
+        else:
+            max_w = RENDITION_PRESETS[max_h].width if max_h in RENDITION_PRESETS else 1280
         screen_jobs_raw = build_screenshots_cmd(
             input_path=session.source_path,
             output_dir=str(screens_dir),
             count=cfg.screenshot_count,
             duration=duration,
             width=max_w,
+            crop=crop,
         )
         screen_jobs = [EncodeJob(label=lbl, cmd=cmd, duration_sec=1.0) for lbl, cmd in screen_jobs_raw]
 

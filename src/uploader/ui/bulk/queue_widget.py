@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from math import gcd
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -91,6 +92,64 @@ def _lbl_css(fg: str) -> str:
     return f"color: {fg}; background-color: transparent;"
 
 
+# ── Video-info formatting (resolution · aspect · duration) ────────────────────
+
+_COMMON_ASPECTS = [(16, 9), (9, 16), (4, 3), (3, 4), (1, 1), (21, 9), (3, 2), (2, 3)]
+
+
+def _aspect_label(w: int, h: int) -> str:
+    if not w or not h:
+        return ""
+    ratio = w / h
+    aw, ah = min(_COMMON_ASPECTS, key=lambda a: abs(a[0] / a[1] - ratio))
+    if abs(aw / ah - ratio) <= 0.04:
+        return f"{aw}:{ah}"
+    g = gcd(w, h) or 1
+    return f"{w // g}:{h // g}"
+
+
+def _fmt_duration(sec: float) -> str:
+    total = int(sec or 0)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _info_text(width: int | None, height: int | None, duration: float | None) -> str:
+    if not width or not height:
+        return "…"
+    parts = [f"{width}×{height}"]
+    asp = _aspect_label(width, height)
+    if asp:
+        parts.append(asp)
+    if duration:
+        parts.append(_fmt_duration(duration))
+    return "  ·  ".join(parts)
+
+
+# ── Background ffprobe for a single row ───────────────────────────────────────
+
+class _RowProbeSignals(QObject):
+    done = Signal(int, int, int, float)  # vid_id, width, height, duration
+
+
+class _RowProbeTask(QRunnable):
+    def __init__(self, vid_id: int, path: str) -> None:
+        super().__init__()
+        self.signals = _RowProbeSignals()
+        self._vid_id = vid_id
+        self._path = path
+
+    def run(self) -> None:
+        try:
+            from uploader.ffmpeg.probe import run_ffprobe
+            pr = run_ffprobe(self._path)
+            # Store display (rotation-corrected) dimensions.
+            self.signals.done.emit(self._vid_id, pr.effective_width, pr.effective_height, pr.duration)
+        except Exception:
+            pass
+
+
 def _btn_css(fg: str = D_TEXT, bg: str = D_BTN, bg_h: str = D_BTN_H) -> str:
     return (
         f"QPushButton {{ color: {fg}; background-color: {bg};"
@@ -146,6 +205,12 @@ class _VideoRow(QWidget):
         self._name_lbl.setToolTip(video.file_path)
         layout.addWidget(self._name_lbl)
 
+        # Resolution · aspect · duration (filled lazily by a background ffprobe)
+        self._info_lbl = QLabel(_info_text(video.width, video.height, video.duration))
+        self._info_lbl.setMinimumWidth(150)
+        self._info_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self._info_lbl)
+
         self._progress = QProgressBar()
         self._progress.setFixedWidth(80)
         self._progress.setFixedHeight(8)
@@ -166,12 +231,6 @@ class _VideoRow(QWidget):
         self._action_btn.clicked.connect(lambda: self.action_clicked.emit(self._video_id, self._status))
         layout.addWidget(self._action_btn)
         self._refresh_action_btn()
-
-        self._edit_btn = QPushButton("✏")
-        self._edit_btn.setFixedWidth(26)
-        self._edit_btn.setToolTip("Редактировать")
-        self._edit_btn.clicked.connect(lambda: self.clicked.emit(self._video_id))
-        layout.addWidget(self._edit_btn)
 
     def _refresh_action_btn(self) -> None:
         info = _ACTION_BTN.get(self._status)
@@ -211,7 +270,7 @@ class _VideoRow(QWidget):
         self._icon_lbl.setStyleSheet(_lbl_css(D_FAIL if is_fail else D_ACCENT))
         self._name_lbl.setStyleSheet(_lbl_css(D_TEXT))
         self._status_lbl.setStyleSheet(_lbl_css(fg_sec))
-        self._edit_btn.setStyleSheet(_btn_css())
+        self._info_lbl.setStyleSheet(_lbl_css(D_MUTED))
         self._action_btn.setStyleSheet(_btn_css())
         self._progress.setStyleSheet(_prog_css(prog))
 
@@ -237,6 +296,9 @@ class _VideoRow(QWidget):
     @property
     def status(self) -> str:
         return self._status
+
+    def set_info(self, width: int, height: int, duration: float) -> None:
+        self._info_lbl.setText(_info_text(width, height, duration))
 
     def update_status(self, status: str) -> None:
         self._status = status
@@ -362,6 +424,10 @@ class _ActorGroup(QWidget):
         if vid_id in self._rows:
             self._rows[vid_id].update_status(status)
 
+    def set_video_info(self, vid_id: int, width: int, height: int, duration: float) -> None:
+        if vid_id in self._rows:
+            self._rows[vid_id].set_info(width, height, duration)
+
     def update_progress(self, vid_id: int, stage: str, pct: float) -> None:
         if vid_id in self._rows:
             self._rows[vid_id].update_progress(stage, pct)
@@ -466,6 +532,24 @@ class QueueWidget(QWidget):
             self._groups[actor.id] = group
             self._content_layout.insertWidget(self._content_layout.count() - 1, group)
             self._ordered_ids.extend(v.id for v in videos)
+            # Lazily probe any video whose resolution/duration isn't cached yet.
+            for v in videos:
+                if not (v.width and v.height):
+                    self._probe_row(v.id, v.file_path)
+
+    # ------------------------------------------------------------------ lazy probe
+
+    def _probe_row(self, vid_id: int, path: str) -> None:
+        from uploader.utils.qt_guard import retain
+        task = _RowProbeTask(vid_id, path)
+        task.signals.done.connect(self._on_row_probed)
+        retain(self, task)
+        QThreadPool.globalInstance().start(task)
+
+    def _on_row_probed(self, vid_id: int, width: int, height: int, duration: float) -> None:
+        self._queue.update_video(vid_id, width=width, height=height, duration=duration)
+        for group in self._groups.values():
+            group.set_video_info(vid_id, width, height, duration)
 
     # ------------------------------------------------------------------ selection
 

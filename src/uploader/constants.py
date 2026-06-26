@@ -60,6 +60,35 @@ RENDITION_PRESETS: dict[int, RenditionPreset] = {
     ),
 }
 
+# Vertical (9:16) presets — quality key = short side (width).
+# Bitrates are intentionally identical to horizontal equivalents.
+VERTICAL_RENDITION_PRESETS: dict[int, RenditionPreset] = {
+    1080: RenditionPreset(
+        height=1920, width=1080,
+        video_bitrate="3000k",
+        maxrate="4500k",
+        bufsize="6000k",
+        audio_bitrate="128k",
+        size_mb_per_min=23.0,
+    ),
+    720: RenditionPreset(
+        height=1280, width=720,
+        video_bitrate="1800k",
+        maxrate="2700k",
+        bufsize="3600k",
+        audio_bitrate="128k",
+        size_mb_per_min=14.0,
+    ),
+    480: RenditionPreset(
+        height=854, width=480,
+        video_bitrate="900k",
+        maxrate="1400k",
+        bufsize="1800k",
+        audio_bitrate="96k",
+        size_mb_per_min=7.5,
+    ),
+}
+
 # Video bitrate in bps (for size estimation)
 RENDITION_VIDEO_BPS: dict[int, int] = {
     1080: 3_000_000,

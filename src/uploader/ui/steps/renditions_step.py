@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
@@ -9,6 +9,25 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+
+class _CropSignals(QObject):
+    done  = Signal(str)
+    error = Signal(str)
+
+
+class _CropDetectTask(QRunnable):
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self.signals = _CropSignals()
+        self._path = path
+
+    def run(self) -> None:
+        try:
+            from uploader.ffmpeg.crop import detect_crop
+            self.signals.done.emit(detect_crop(self._path) or "")
+        except Exception as exc:
+            self.signals.error.emit(str(exc))
 
 from uploader.config import AppConfig
 from uploader.constants import MANDATORY_RENDITIONS, RENDITION_PRESETS
@@ -36,6 +55,19 @@ class RenditionsStep(WizardStep):
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h2>Шаг 2 — Разрешения и кодирование</h2>"))
+
+        self._vertical_cb = QCheckBox("Вертикальное видео (Shorts / 9:16)")
+        self._vertical_cb.stateChanged.connect(self._on_vertical_changed)
+        layout.addWidget(self._vertical_cb)
+
+        self._crop_cb = QCheckBox("Убрать чёрные полосы (pillarbox/letterbox)")
+        self._crop_cb.setEnabled(False)
+        self._crop_cb.stateChanged.connect(self._on_crop_changed)
+        layout.addWidget(self._crop_cb)
+
+        self._crop_lbl = QLabel("")
+        self._crop_lbl.setStyleSheet("color: #8b949e; font-size: 11px; padding-left: 20px;")
+        layout.addWidget(self._crop_lbl)
 
         group = QGroupBox("Рендишены")
         form = QFormLayout(group)
@@ -79,7 +111,63 @@ class RenditionsStep(WizardStep):
         layout.addStretch()
 
     def on_enter(self) -> None:
+        probe = self._session.probe_result
+        if probe:
+            self._vertical_cb.blockSignals(True)
+            self._vertical_cb.setChecked(probe.is_vertical)
+            self._vertical_cb.blockSignals(False)
+            self._session.is_vertical = probe.is_vertical
+            self._crop_cb.setEnabled(probe.is_vertical)
+            # Restore any previously-detected crop filter
+            crop = self._session.crop_filter
+            self._crop_cb.blockSignals(True)
+            self._crop_cb.setChecked(bool(crop))
+            self._crop_cb.blockSignals(False)
+            self._crop_lbl.setText(f"Обнаружено: {crop}" if crop else "")
         self._refresh()
+
+    def _on_vertical_changed(self) -> None:
+        is_v = self._vertical_cb.isChecked()
+        self._session.is_vertical = is_v
+        self._crop_cb.setEnabled(is_v)
+        if not is_v:
+            self._crop_cb.setChecked(False)
+            self._session.crop_filter = ""
+            self._crop_lbl.setText("")
+        self._refresh()
+
+    def _on_crop_changed(self) -> None:
+        if not self._crop_cb.isChecked():
+            self._session.crop_filter = ""
+            self._crop_lbl.setText("")
+            return
+        path = self._session.source_path
+        if not path:
+            return
+        self._crop_lbl.setText("Обнаружение чёрных полос…")
+        self._crop_cb.setEnabled(False)
+        task = _CropDetectTask(path)
+        task.signals.done.connect(self._on_crop_detected)
+        task.signals.error.connect(self._on_crop_error)
+        from uploader.utils.qt_guard import retain
+        retain(self, task)
+        QThreadPool.globalInstance().start(task)
+
+    def _on_crop_detected(self, crop: str) -> None:
+        self._crop_cb.setEnabled(True)
+        if crop:
+            self._session.crop_filter = crop
+            self._crop_lbl.setText(f"Обнаружено: {crop}")
+        else:
+            self._session.crop_filter = ""
+            self._crop_lbl.setText("Чёрные полосы не обнаружены")
+            self._crop_cb.blockSignals(True)
+            self._crop_cb.setChecked(False)
+            self._crop_cb.blockSignals(False)
+
+    def _on_crop_error(self, msg: str) -> None:
+        self._crop_cb.setEnabled(True)
+        self._crop_lbl.setText(f"Ошибка: {msg[:80]}")
 
     def _refresh(self) -> None:
         probe = self._session.probe_result
@@ -91,14 +179,16 @@ class RenditionsStep(WizardStep):
         if not probe:
             return
 
-        # Disable 1080 if source is shorter
+        # Disable 1080 if source short side < 1080
         cb_1080 = self._checkboxes.get(1080)
         if cb_1080:
-            enabled = probe.height >= 1080
+            is_vertical = self._vertical_cb.isChecked()
+            short_side = probe.effective_width if is_vertical else probe.effective_height
+            enabled = short_side >= 1080
             cb_1080.setEnabled(enabled)
             if not enabled:
                 cb_1080.setChecked(False)
-                cb_1080.setToolTip("Источник меньше 1080p — апскейл недопустим")
+                cb_1080.setToolTip("Источник меньше 1080p по короткой стороне — апскейл недопустим")
 
         # Update per-rendition sizes
         dur = probe.duration

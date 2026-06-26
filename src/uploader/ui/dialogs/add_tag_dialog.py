@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import Qt, QTimer
+from shiboken6 import isValid as _shiboken_isValid
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -264,7 +265,10 @@ class AddTagDialog(QDialog):
                 self.signals.done.emit(None)
 
         loader = _Loader(self._api, server_id)
-        loader.signals.done.connect(lambda s: setattr(self, "_image_server", s))
+        def _on_server_loaded(s, _dlg=self):
+            if _shiboken_isValid(_dlg):
+                _dlg._image_server = s
+        loader.signals.done.connect(_on_server_loaded)
         self._server_loader_ref = loader  # keep alive until thread pool finishes
         QThreadPool.globalInstance().start(loader)
 

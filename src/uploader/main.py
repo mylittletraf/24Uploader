@@ -32,7 +32,6 @@ def _install_crash_handlers() -> None:
     def _excepthook(exc_type, exc_value, exc_tb):
         msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         log.critical("Unhandled exception:\n%s", msg)
-        # Also show a dialog so the user knows something went wrong
         try:
             QMessageBox.critical(
                 None,
@@ -44,6 +43,16 @@ def _install_crash_handlers() -> None:
             pass
 
     sys.excepthook = _excepthook
+
+    # sys.unraisablehook catches exceptions that escape QThread.run() and similar
+    # contexts where Python cannot propagate the exception normally.
+    def _unraisable_hook(unraisable):
+        msg = "".join(traceback.format_exception(
+            unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback
+        ))
+        log.critical("Unraisable exception (%s):\n%s", unraisable.object, msg)
+
+    sys.unraisablehook = _unraisable_hook
 
 
 def main() -> None:

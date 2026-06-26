@@ -66,6 +66,13 @@ class UploadWorker(QThread):
         self._api = api
 
     def run(self) -> None:
+        try:
+            self._run()
+        except Exception:
+            log.exception("UploadWorker: unhandled exception")
+            self.error.emit("Внутренняя ошибка — подробности в логе")
+
+    def _run(self) -> None:
         session = self._session
         cfg = self._config
         temp = session.temp_dir
@@ -102,6 +109,7 @@ class UploadWorker(QThread):
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
             translations=session.translations,
+            is_vertical=session.is_vertical,
         )
         try:
             video_resp = self._api.create_video(req)
@@ -300,7 +308,7 @@ class UploadWorker(QThread):
                 format="hls",
                 filename=f"{h}.m3u8",
                 width=pr.width if pr else 0,
-                height=h,
+                height=pr.height if pr else h,
                 size_bytes=ts_size or (pr.file_size if pr else 0),
                 duration=int(pr.duration) if pr else 0,
                 bitrate=pr.video_bitrate if pr else 0,
@@ -359,6 +367,7 @@ class UploadWorker(QThread):
                     renditions=renditions,
                     assets=assets,
                     is_publish=cfg.auto_publish,
+                    is_vertical=session.is_vertical,
                 ),
             )
         except Exception as e:
@@ -445,6 +454,13 @@ class BulkUploadWorker(QThread):
         self.succeeded = False   # set to True in run() on success; readable after wait()
 
     def run(self) -> None:
+        try:
+            self._do_run()
+        except Exception:
+            log.exception("BulkUploadWorker: unhandled exception for video %s", self._video_id)
+            self.error.emit(self._video_id, "Внутренняя ошибка — подробности в логе")
+
+    def _do_run(self) -> None:
         from uploader.bulk.queue import VIDEO_STATUS_FAILED, VIDEO_STATUS_UPLOADING
         vid_id = self._video_id
         video  = self._queue.get_video(vid_id)
@@ -498,7 +514,10 @@ class BulkUploadWorker(QThread):
             api_actor_id  = api_actor_id,
             tag_ids       = video.tag_ids,
             category_ids  = video.category_ids,
+            studio_ids    = video.studio_ids,
             translations  = video.translations,
+            actor_ids     = video.actor_ids,
+            is_vertical   = bool(video.is_vertical),
         )
 
         if ok:
@@ -521,12 +540,20 @@ class BulkUploadWorker(QThread):
         tag_ids: list[int],
         category_ids: list[int],
         translations: dict,
+        actor_ids: list[int] | None = None,
+        studio_ids: list[int] | None = None,
+        is_vertical: bool = False,
     ) -> bool:
         from uploader.bulk.queue import VIDEO_STATUS_FAILED
         from uploader.ffmpeg.trailer import trailer_duration
 
         cfg = self._config
         renditions_set = set(cfg.default_renditions) | MANDATORY_RENDITIONS
+        # Never upscale: keep only renditions the encode step actually produced
+        # (those not larger than the source's short side).
+        from uploader.ffmpeg.encoder import filter_renditions
+        _short = probe.effective_width if is_vertical else probe.effective_height
+        renditions_set = filter_renditions(renditions_set, _short)
         t_dur = trailer_duration(cfg.trailer)
         est_video, est_images = estimate_total(
             renditions_set, probe.duration, t_dur, cfg.screenshot_count,
@@ -539,7 +566,11 @@ class BulkUploadWorker(QThread):
             image_storage_id=cfg.default_image_server_id,
             tags=tag_ids,
             categories=category_ids,
-            actors=[api_actor_id] if api_actor_id is not None else [],
+            studios=studio_ids or [],
+            actors=(
+                ([api_actor_id] if api_actor_id is not None else [])
+                + [a for a in (actor_ids or []) if a != api_actor_id]
+            ),
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
             translations=[
@@ -553,6 +584,7 @@ class BulkUploadWorker(QThread):
                 if tr.get("title") or tr.get("description")
             ],
             is_publish=False,
+            is_vertical=is_vertical,
         )
 
         try:
@@ -697,7 +729,7 @@ class BulkUploadWorker(QThread):
             ts_size = sum(ts.stat().st_size for ts in temp.glob(f"seg_{h}_*.ts"))
             rendition_list.append(RenditionInfo(
                 quality=str(h), format="hls", filename=f"{h}.m3u8",
-                width=pr.width if pr else 0, height=h,
+                width=pr.width if pr else 0, height=pr.height if pr else h,
                 size_bytes=ts_size or (getattr(pr, "file_size", 0) if pr else 0),
                 duration=int(pr.duration) if pr else 0,
                 bitrate=pr.video_bitrate if pr else 0,
@@ -723,7 +755,7 @@ class BulkUploadWorker(QThread):
             self._api.complete_upload(
                 api_video_id,
                 CompleteUploadRequest(renditions=rendition_list, assets=assets,
-                                      is_publish=self._publish),
+                                      is_publish=self._publish, is_vertical=is_vertical),
             )
         except Exception as exc:
             self._fail(vid_id, f"Complete-upload error: {exc}")

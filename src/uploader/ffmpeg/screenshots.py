@@ -9,11 +9,13 @@ def build_screenshots_cmd(
     count: int,
     duration: float,
     width: int = 1280,
+    crop: str = "",
 ) -> list[tuple[str, list[str]]]:
     """Return list of (label, ffmpeg_cmd) for each screenshot."""
     if count <= 0 or duration <= 0:
         return []
 
+    vf = f"{crop},scale={width}:-2" if crop else f"scale={width}:-2"
     interval = duration / (count + 1)
     cmds: list[tuple[str, list[str]]] = []
     for i in range(1, count + 1):
@@ -24,7 +26,7 @@ def build_screenshots_cmd(
             "-ss", f"{t:.3f}",
             "-i", input_path,
             "-frames:v", "1",
-            "-vf", f"scale={width}:-2",
+            "-vf", vf,
             "-progress", "pipe:1",
             "-nostats",
             out,
