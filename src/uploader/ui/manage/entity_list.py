@@ -75,9 +75,10 @@ class _ListLoader(QThread):
                 items = self._api.get_actors(q=self._q, offset=self._offset, limit=PAGE_SIZE)
                 total = len(items)
                 for a in items:
+                    # Name first, always populated (top-level a.name is often empty).
                     rows.append({
                         "id": a.id,
-                        "name": a.name,
+                        "name": _actor_display_name(a),
                         "gender": a.gender,
                         "videos": str(a.videos_count),
                         "photo": "✓" if a.photo else "",
@@ -118,6 +119,24 @@ class _ListLoader(QThread):
             self.loaded.emit(rows, total)
         except Exception as e:
             self.error.emit(str(e))
+
+
+def _actor_display_name(a) -> str:
+    """Resolve a non-empty actor name: top-level → ru/en translation → any translation
+    → first alias → #id. The list's top-level ``name`` is often empty because the real
+    name lives in the translations."""
+    if a.name:
+        return a.name
+    for lang in ("ru", "en"):
+        tr = next((t for t in a.translations if t.language == lang and t.name), None)
+        if tr:
+            return tr.name
+    tr = next((t for t in a.translations if t.name), None)
+    if tr:
+        return tr.name
+    if a.aliases:
+        return a.aliases[0]
+    return f"#{a.id}"
 
 
 def _fmt_duration(secs: int) -> str:
@@ -258,7 +277,15 @@ class EntityListWidget(QWidget):
             self._update_pagination()
             return
 
-        cols = [k for k in rows[0].keys() if k != "id"]
+        # Dicts cross the worker signal as a QVariantMap (QMap), which sorts keys
+        # alphabetically — so we can't rely on insertion order. Impose an explicit
+        # column order with the name/title first.
+        _order = ["title", "name", "slug", "gender", "status", "duration",
+                  "published", "videos", "photo", "preview"]
+        cols = sorted(
+            (k for k in rows[0].keys() if k != "id"),
+            key=lambda k: _order.index(k) if k in _order else len(_order),
+        )
         self._table.setColumnCount(len(cols) + 1)  # +1 for Edit button
         headers = [{"id": "ID", "title": "Название", "name": "Имя", "status": "Статус",
                     "duration": "Длит.", "published": "Опубл.", "gender": "Пол",

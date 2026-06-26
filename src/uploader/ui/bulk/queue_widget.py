@@ -199,17 +199,26 @@ class _VideoRow(QWidget):
         self._icon_lbl.setFixedWidth(18)
         layout.addWidget(self._icon_lbl)
 
+        # Orientation marker — shows a badge for vertical (Shorts / 9:16) videos
+        self._db_vertical = video.is_vertical
+        self._orient_lbl = QLabel("")
+        self._orient_lbl.setFixedWidth(18)
+        self._orient_lbl.setToolTip("Вертикальное видео (9:16)")
+        layout.addWidget(self._orient_lbl)
+
         name = Path(video.file_path).name
         self._name_lbl = QLabel(name)
         self._name_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._name_lbl.setToolTip(video.file_path)
         layout.addWidget(self._name_lbl)
 
-        # Resolution · aspect · duration (filled lazily by a background ffprobe)
+        # Resolution · aspect · duration (filled lazily by a background ffprobe).
+        # Fixed width so the values line up as a column across all rows.
         self._info_lbl = QLabel(_info_text(video.width, video.height, video.duration))
-        self._info_lbl.setMinimumWidth(150)
+        self._info_lbl.setFixedWidth(180)
         self._info_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self._info_lbl)
+        self._apply_orientation(video.width, video.height)
 
         self._progress = QProgressBar()
         self._progress.setFixedWidth(80)
@@ -268,6 +277,7 @@ class _VideoRow(QWidget):
 
         self.setStyleSheet(f"QWidget#VideoRow {{ background-color: {bg}; }}")
         self._icon_lbl.setStyleSheet(_lbl_css(D_FAIL if is_fail else D_ACCENT))
+        self._orient_lbl.setStyleSheet(_lbl_css(D_ACCENT))
         self._name_lbl.setStyleSheet(_lbl_css(D_TEXT))
         self._status_lbl.setStyleSheet(_lbl_css(fg_sec))
         self._info_lbl.setStyleSheet(_lbl_css(D_MUTED))
@@ -299,6 +309,14 @@ class _VideoRow(QWidget):
 
     def set_info(self, width: int, height: int, duration: float) -> None:
         self._info_lbl.setText(_info_text(width, height, duration))
+        self._apply_orientation(width, height)
+
+    def _apply_orientation(self, width: int | None, height: int | None) -> None:
+        """Prefer the user/DB flag; fall back to probed dimensions."""
+        vert = self._db_vertical
+        if vert is None and width and height:
+            vert = height > width
+        self._orient_lbl.setText("📱" if vert else "")
 
     def update_status(self, status: str) -> None:
         self._status = status

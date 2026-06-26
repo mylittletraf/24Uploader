@@ -147,6 +147,47 @@ class _ActorModeDialog(QDialog):
         self.accept()
 
 
+def _find_existing_actor(api: ApiClient, name: str):
+    """Return a server ActorItem whose name or any alias (in any language) equals *name*.
+
+    Matches against the top-level name/aliases and every translation's name/aliases,
+    case-insensitively. Returns None if nothing matches or the lookup fails.
+    """
+    nl = (name or "").strip().lower()
+    if not nl:
+        return None
+    try:
+        candidates = api.get_actors(q=name, limit=20)
+    except Exception:
+        return None
+    for a in candidates:
+        pool = {(a.name or "").lower()}
+        pool |= {al.lower() for al in (a.aliases or [])}
+        for tr in (a.translations or []):
+            if tr.name:
+                pool.add(tr.name.lower())
+            pool |= {al.lower() for al in (tr.aliases or [])}
+        pool.discard("")
+        if nl in pool:
+            return a
+    return None
+
+
+class _ActorMatchLoader(QThread):
+    """Background lookup of existing server actors for each review row."""
+
+    matched = Signal(int, object)  # row index, ActorItem | None
+
+    def __init__(self, api: ApiClient, names: list[tuple[int, str]], parent=None) -> None:
+        super().__init__(parent)
+        self._api = api
+        self._names = names
+
+    def run(self) -> None:
+        for row, name in self._names:
+            self.matched.emit(row, _find_existing_actor(self._api, name))
+
+
 class _ActorNameReviewDialog(QDialog):
     """
     Review and edit actor names before import.
@@ -158,22 +199,29 @@ class _ActorNameReviewDialog(QDialog):
     - Video count (read-only)
     """
 
-    def __init__(self, scans: list, parent=None) -> None:
+    def __init__(self, scans: list, api: ApiClient, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Проверка имён актёров перед импортом")
-        self.setMinimumWidth(720)
+        self.setMinimumWidth(820)
         self.setMinimumHeight(420)
         self._scans = scans
+        self._api = api
         self._checkboxes: list[QCheckBox] = []
+        self._matched_ids: dict[int, int] = {}      # row → existing server actor id
+        self._match_checks: dict[int, QCheckBox] = {}  # row → "use existing" checkbox
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
             "Проверьте и при необходимости отредактируйте имена актёров.\n"
-            "Двойной клик по имени — редактировать. Снимите галку — пропустить папку."
+            "Двойной клик по имени — редактировать. Снимите галку — пропустить папку.\n"
+            "Если найдено совпадение на сервере — отметьте «использовать»: новая актриса "
+            "не создаётся, существующая добавляется в «Доп. актёры»."
         ))
 
-        self._table = QTableWidget(len(scans), 4)
-        self._table.setHorizontalHeaderLabels(["✓", "Папка", "Имя актёра", "Видео"])
+        self._table = QTableWidget(len(scans), 5)
+        self._table.setHorizontalHeaderLabels(
+            ["✓", "Папка", "Имя актёра", "Совпадение на сервере", "Видео"]
+        )
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.DoubleClicked | QTableWidget.EditTrigger.SelectedClicked)
@@ -182,9 +230,10 @@ class _ActorNameReviewDialog(QDialog):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
         self._table.setColumnWidth(0, 32)
-        self._table.setColumnWidth(3, 56)
+        self._table.setColumnWidth(4, 56)
 
         for row, scan in enumerate(scans):
             # Column 0 — include checkbox
@@ -208,11 +257,17 @@ class _ActorNameReviewDialog(QDialog):
             name_item = QTableWidgetItem(scan.actor_name)
             self._table.setItem(row, 2, name_item)
 
-            # Column 3 — video count (read-only)
+            # Column 3 — server match (filled async)
+            match_item = QTableWidgetItem("поиск…")
+            match_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            match_item.setForeground(Qt.GlobalColor.gray)
+            self._table.setItem(row, 3, match_item)
+
+            # Column 4 — video count (read-only)
             count_item = QTableWidgetItem(str(len(scan.video_files)))
             count_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             count_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._table.setItem(row, 3, count_item)
+            self._table.setItem(row, 4, count_item)
 
         layout.addWidget(self._table)
 
@@ -223,15 +278,49 @@ class _ActorNameReviewDialog(QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
+        # Kick off background matching against the server
+        self._matcher = _ActorMatchLoader(
+            api, [(r, s.actor_name) for r, s in enumerate(scans)], self
+        )
+        self._matcher.matched.connect(self._on_match)
+        self._matcher.start()
+
+    def _on_match(self, row: int, actor) -> None:
+        if actor is None:
+            item = QTableWidgetItem("—")
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            item.setForeground(Qt.GlobalColor.gray)
+            self._table.setItem(row, 3, item)
+            return
+        self._matched_ids[row] = actor.id
+        cb = QCheckBox(f"Использовать: {actor.name} (id {actor.id})")
+        cb.setChecked(True)
+        cb.setToolTip(
+            "Существующая актриса будет добавлена в «Доп. актёры», новая не создаётся."
+        )
+        self._match_checks[row] = cb
+        container = QWidget()
+        cl = QHBoxLayout(container)
+        cl.setContentsMargins(4, 0, 4, 0)
+        cl.addWidget(cb)
+        self._table.setItem(row, 3, QTableWidgetItem())  # clear placeholder text
+        self._table.setCellWidget(row, 3, container)
+
     def get_results(self) -> list[tuple]:
-        """Return (scan, actor_name) for every checked row."""
+        """Return (scan, actor_name, existing_actor_id | None) for every checked row.
+
+        When existing_actor_id is set, the caller should NOT create a new actor — it
+        should attach that server actor as an additional actor on the videos instead.
+        """
         out = []
         for row, (scan, chk) in enumerate(zip(self._scans, self._checkboxes)):
             if not chk.isChecked():
                 continue
             name_item = self._table.item(row, 2)
             name = (name_item.text().strip() if name_item else "").strip() or scan.actor_name
-            out.append((scan, name))
+            use_check = self._match_checks.get(row)
+            existing_id = self._matched_ids.get(row) if (use_check and use_check.isChecked()) else None
+            out.append((scan, name, existing_id))
         return out
 
 
@@ -249,6 +338,7 @@ class BulkPanel(QWidget):
         self._selected_video_id: int | None = None
 
         self._upload_workers: set = set()
+        self._pending_uploads: list[tuple[int, bool]] = []  # (vid_id, publish) queued, run sequentially
         self._build_ui()
         self._refresh_queue()
 
@@ -483,14 +573,30 @@ class BulkPanel(QWidget):
                 )
                 return
 
-            review_dlg = _ActorNameReviewDialog(valid, self)
+            review_dlg = _ActorNameReviewDialog(valid, self._api, self)
             if not review_dlg.exec():
                 return
 
             approved = review_dlg.get_results()
             skipped = empty_count + (len(valid) - len(approved))  # empty + unchecked
 
-            for scan, name in approved:
+            no_actor = None  # lazily created sentinel for "use existing" folders
+            for scan, name, existing_id in approved:
+                if existing_id is not None:
+                    # Don't create a new actor — attach the existing server actress
+                    # as an additional actor on each imported video.
+                    if no_actor is None:
+                        no_actor = self._queue.upsert_actor(
+                            folder_path=BULK_NO_ACTOR_FOLDER,
+                            name=BULK_NO_ACTOR_NAME,
+                            info_attrs={},
+                        )
+                    for vf in scan.video_files:
+                        v = self._queue.add_video(no_actor.id, str(vf))
+                        if v is not None:
+                            self._queue.update_video(v.id, actor_ids=[existing_id])
+                            added += 1
+                    continue
                 actor = self._queue.upsert_actor(
                     folder_path=str(scan.folder_path),
                     name=name,
@@ -547,29 +653,44 @@ class BulkPanel(QWidget):
 
     def _on_upload_requested(self, vid_ids: list, publish: bool) -> None:
         self._enrichment_panel.save_current()
-        from uploader.workers.upload_worker import BulkUploadWorker
-        for vid_id in list(vid_ids):
-            w = BulkUploadWorker(
-                video_id=vid_id,
-                queue=self._queue,
-                config=self._config,
-                api=self._api,
-                publish=publish,
-                parent=self,
-            )
-            w.progress.connect(
-                lambda stage, pct, _v=vid_id: self._on_upload_progress(_v, stage, pct)
-            )
-            w.log_line.connect(self._on_log_line)
-            w.video_published.connect(self._on_video_published)
-            w.error.connect(self._on_video_error)
-            w.finished.connect(lambda _w=w: self._upload_workers.discard(_w))
-            self._upload_workers.add(w)
-            w.start()
+        # Queue the uploads and run them one at a time. Running many uploads in parallel
+        # hammers the storage/API (the local dev server is single-threaded), which left
+        # some videos with files registered out of order → server status "upload_failed"
+        # and no publish. Sequential upload avoids that race.
+        self._pending_uploads.extend((vid_id, publish) for vid_id in vid_ids)
         self._activity_bar.show()
         self._spinner_timer.start()
         label = "загрузка и публикация" if publish else "загрузка"
-        self._activity_lbl.setText(f"Запущена {label} {len(vid_ids)} видео…")
+        self._activity_lbl.setText(f"В очереди на {label}: {len(self._pending_uploads)} видео…")
+        if not self._upload_workers:
+            self._start_next_upload()
+
+    def _start_next_upload(self) -> None:
+        if not self._pending_uploads:
+            return
+        vid_id, publish = self._pending_uploads.pop(0)
+        from uploader.workers.upload_worker import BulkUploadWorker
+        w = BulkUploadWorker(
+            video_id=vid_id,
+            queue=self._queue,
+            config=self._config,
+            api=self._api,
+            publish=publish,
+            parent=self,
+        )
+        w.progress.connect(
+            lambda stage, pct, _v=vid_id: self._on_upload_progress(_v, stage, pct)
+        )
+        w.log_line.connect(self._on_log_line)
+        w.video_published.connect(self._on_video_published)
+        w.error.connect(self._on_video_error)
+        w.finished.connect(lambda _w=w: self._on_upload_worker_finished(_w))
+        self._upload_workers.add(w)
+        w.start()
+
+    def _on_upload_worker_finished(self, w) -> None:
+        self._upload_workers.discard(w)
+        self._start_next_upload()  # chain the next queued upload
 
     def _on_upload_progress(self, vid_id: int, stage: str, pct: float) -> None:
         self._queue_widget.update_progress(vid_id, stage, pct)

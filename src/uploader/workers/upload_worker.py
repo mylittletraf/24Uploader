@@ -752,7 +752,7 @@ class BulkUploadWorker(QThread):
                                         size_bytes=s.stat().st_size, sort_order=i))
 
         try:
-            self._api.complete_upload(
+            complete_resp = self._api.complete_upload(
                 api_video_id,
                 CompleteUploadRequest(renditions=rendition_list, assets=assets,
                                       is_publish=self._publish, is_vertical=is_vertical),
@@ -761,10 +761,22 @@ class BulkUploadWorker(QThread):
             self._fail(vid_id, f"Complete-upload error: {exc}")
             return False
 
+        # The server returns status="upload_failed" (HTTP 200) when files are missing —
+        # don't treat that as success, or the video is silently left unpublished.
+        if complete_resp.status == "upload_failed":
+            missing = ", ".join(complete_resp.missing_files[:10]) or "?"
+            self._fail(vid_id, f"Сервер: не хватает файлов: {missing}")
+            return False
+
         try:
-            self._api.verify_files(api_video_id)
+            verify_resp = self._api.verify_files(api_video_id)
         except Exception as exc:
             self.log_line.emit(f"Verify warning: {exc}")
+        else:
+            if verify_resp.status not in ("ready", "published") and verify_resp.missing_files:
+                missing = ", ".join(verify_resp.missing_files[:10])
+                self._fail(vid_id, f"Проверка файлов не пройдена: не хватает: {missing}")
+                return False
 
         return True
 

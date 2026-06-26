@@ -714,9 +714,22 @@ class EntityEditorPanel(QWidget):
         self._attr_group = QGroupBox("Атрибуты актёра")
         attr_form = QFormLayout(self._attr_group)
         from PySide6.QtWidgets import QCheckBox, QSpinBox
+        self._birth_date_edit = QLineEdit()
+        self._birth_date_edit.setPlaceholderText("1990-05-12 (ГГГГ-ММ-ДД)")
+        attr_form.addRow("Дата рождения:", self._birth_date_edit)
         self._birth_place_edit = QLineEdit()
         self._birth_place_edit.setPlaceholderText("Прага, Чехия")
         attr_form.addRow("Место рождения:", self._birth_place_edit)
+        self._height_spin = QSpinBox()
+        self._height_spin.setRange(0, 300)
+        self._height_spin.setSuffix(" см")
+        self._height_spin.setSpecialValueText("—")
+        attr_form.addRow("Рост:", self._height_spin)
+        self._weight_spin = QSpinBox()
+        self._weight_spin.setRange(0, 500)
+        self._weight_spin.setSuffix(" кг")
+        self._weight_spin.setSpecialValueText("—")
+        attr_form.addRow("Вес:", self._weight_spin)
         self._career_start_spin = QSpinBox()
         self._career_start_spin.setRange(0, 2100)
         self._career_start_spin.setSpecialValueText("—")
@@ -1047,7 +1060,10 @@ class EntityEditorPanel(QWidget):
             self._update_img_status("actor_photo", photo_url)
         if cover_url:
             self._update_img_status("actor_cover", cover_url)
+        self._birth_date_edit.setText(a.birth_date or "")
         self._birth_place_edit.setText(a.birth_place or "")
+        self._height_spin.setValue(a.height or 0)
+        self._weight_spin.setValue(a.weight or 0)
         self._career_start_spin.setValue(a.career_start_year or 0)
         self._career_end_spin.setValue(a.career_end_year or 0)
         self._wikidata_edit.setText(a.wikidata_id or "")
@@ -1272,9 +1288,13 @@ class EntityEditorPanel(QWidget):
         payload: dict = {}
         if trans:
             payload["translations"] = trans
+        birth_date = self._birth_date_edit.text().strip()
+        payload["birth_date"] = birth_date or None  # None clears on server
         birth_place = self._birth_place_edit.text().strip()
         if birth_place:
             payload["birth_place"] = birth_place
+        payload["height"] = self._height_spin.value() or None
+        payload["weight"] = self._weight_spin.value() or None
         start_year = self._career_start_spin.value()
         if start_year:
             payload["career_start_year"] = start_year
