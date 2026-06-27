@@ -252,8 +252,8 @@ class PosterStep(WizardStep):
             return
         dest = temp / "poster.webp"
         try:
-            from PIL import Image
-            img = Image.open(src).convert("RGB")
+            from uploader.bulk.image_uploader import _open_source
+            img = _open_source(src)
             img.save(str(dest), "WEBP", quality=100)
             self._session.poster_path = dest
             self._show_preview(str(dest))
@@ -267,8 +267,8 @@ class PosterStep(WizardStep):
             return
         dest = temp / "poster.webp"
         try:
-            from PIL import Image
-            img = Image.open(src_path).convert("RGB")
+            from uploader.bulk.image_uploader import _open_source
+            img = _open_source(src_path)
             img.save(str(dest), "WEBP", quality=100)
             self._session.poster_path = dest
             self._show_preview(str(dest))

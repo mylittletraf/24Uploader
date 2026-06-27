@@ -287,6 +287,7 @@ class AddActorDialog(QDialog):
         import tempfile
         from pathlib import Path as _P
         from PIL import Image
+        from uploader.bulk.image_uploader import _open_source
         from uploader.upload.factory import upload_single_file
 
         server = self._image_server
@@ -298,7 +299,7 @@ class AddActorDialog(QDialog):
 
         tmp = _P(tempfile.mktemp(suffix=".webp"))
         try:
-            img = Image.open(local_path).convert("RGB")
+            img = _open_source(local_path)
             img.thumbnail((1920, 1080), Image.LANCZOS)
             img.save(str(tmp), "WEBP", quality=85)
             creds = self._config.get_server_creds(server.id) if self._config else {}

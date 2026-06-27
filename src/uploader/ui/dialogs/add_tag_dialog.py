@@ -254,7 +254,7 @@ class AddTagDialog(QDialog):
         import tempfile
         from pathlib import Path as _P
         from PIL import Image
-        from uploader.bulk.image_uploader import resize_and_crop
+        from uploader.bulk.image_uploader import _open_source, fit_into
         from uploader.upload.factory import upload_single_file
 
         server = self._image_server
@@ -277,7 +277,7 @@ class AddTagDialog(QDialog):
             og_rel: str | None = None
 
             if preview_path:
-                src = Image.open(preview_path).convert("RGB")
+                src = _open_source(preview_path)
                 img_preview = src.copy()
                 img_preview.thumbnail((1920, 1080), Image.LANCZOS)
                 t = _tmp()
@@ -288,8 +288,8 @@ class AddTagDialog(QDialog):
             # OG source: explicit picker → its file; otherwise → same source as preview
             og_source = og_path or preview_path
             if og_source:
-                src_og = Image.open(og_source).convert("RGB")
-                img_og = resize_and_crop(src_og, 1200, 630)
+                src_og = _open_source(og_source)
+                img_og = fit_into(src_og, 1200, 630)
                 t = _tmp()
                 img_og.save(str(t), "WEBP", quality=85)
                 og_rel = f"{folder}/{slug}/og.webp"

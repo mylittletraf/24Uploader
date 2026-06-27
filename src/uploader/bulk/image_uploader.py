@@ -43,6 +43,20 @@ _POSTER_VARIANTS = [
 ]
 
 
+def _open_source(source: Path) -> Image.Image:
+    """Open an image, preserving transparency.
+
+    Returns an RGBA image when the source has an alpha channel (or palette
+    transparency), otherwise RGB. This keeps PNG transparency intact through
+    the WebP conversion instead of flattening it to black.
+    """
+    img = Image.open(source)
+    has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+        img.mode == "P" and "transparency" in img.info
+    )
+    return img.convert("RGBA") if has_alpha else img.convert("RGB")
+
+
 def resize_and_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
     """Scale image to fill (target_w × target_h), then center-crop to exact size."""
     src_w, src_h = img.size
@@ -54,6 +68,28 @@ def resize_and_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Ima
     left = (new_w - target_w) // 2
     top = (new_h - target_h) // 2
     return img.crop((left, top, left + target_w, top + target_h))
+
+
+def fit_into(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """Scale image to fit entirely within (target_w × target_h) without cropping,
+    then center it on a transparent target-sized canvas (letterbox/pillarbox).
+
+    Unlike resize_and_crop, nothing is cut off: wide images are fit by width and
+    padded top/bottom, tall images are fit by height and padded left/right. The
+    padding is fully transparent, so the result is always RGBA.
+    """
+    src_w, src_h = img.size
+    scale = min(target_w / src_w, target_h / src_h)
+    new_w = max(1, round(src_w * scale))
+    new_h = max(1, round(src_h * scale))
+    resized = img.resize((new_w, new_h), Image.LANCZOS)
+    if resized.mode != "RGBA":
+        resized = resized.convert("RGBA")
+
+    canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    offset = ((target_w - new_w) // 2, (target_h - new_h) // 2)
+    canvas.paste(resized, offset, resized)  # use the image's own alpha as mask
+    return canvas
 
 
 def _crop_to_ratio(img: Image.Image, ratio_w: int, ratio_h: int) -> Image.Image:
@@ -70,9 +106,9 @@ def _crop_to_ratio(img: Image.Image, ratio_w: int, ratio_h: int) -> Image.Image:
 
 
 def prepare_og_image(source: Path, output_path: Path) -> Path:
-    """Resize+crop source to 1200×630 (1.91:1 OG format), save as WebP quality=85."""
-    img = Image.open(source).convert("RGB")
-    img = resize_and_crop(img, 1200, 630)
+    """Fit source into 1200×630 (1.91:1 OG format) without cropping, save as WebP quality=85."""
+    img = _open_source(source)
+    img = fit_into(img, 1200, 630)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(output_path), "WEBP", quality=85)
     return output_path
@@ -86,7 +122,7 @@ def prepare_poster_variants(
     Returns list of (output_path, filename, width, height, sort_order).
     The 16:9 variant overwrites source's name (poster.webp) with the cropped version.
     """
-    img = Image.open(source).convert("RGB")
+    img = _open_source(source)
     output_dir.mkdir(parents=True, exist_ok=True)
     results = []
     for filename, ratio_w, ratio_h, sort_order in _POSTER_VARIANTS:
@@ -109,7 +145,7 @@ def prepare_image(
     Returns output_path.
     """
     spec = CROP_SPECS.get(entity_type)
-    img = Image.open(source).convert("RGB")
+    img = _open_source(source)
 
     if entity_type == "video_poster":
         # 16:9 crop from original without downscaling
@@ -121,6 +157,9 @@ def prepare_image(
             target_w = src_w
             target_h = (src_w * 9) // 16
         img = resize_and_crop(img, target_w, target_h)
+    elif entity_type.endswith("_og") and spec is not None:
+        # OG images: fit the whole image without cropping the sides.
+        img = fit_into(img, spec[0], spec[1])
     elif spec is not None:
         img = resize_and_crop(img, spec[0], spec[1])
 

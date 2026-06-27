@@ -323,8 +323,8 @@ class PosterPickerDialog(QDialog):
     def _write_poster_from(self, src: str) -> None:
         dest = self._temp_dir / "poster.webp"
         try:
-            from PIL import Image
-            img = Image.open(src).convert("RGB")
+            from uploader.bulk.image_uploader import _open_source
+            img = _open_source(src)
             img.save(str(dest), "WEBP", quality=100)
             self._result_path = dest
             px = QPixmap(str(dest))
