@@ -620,12 +620,6 @@ class EntityEditorPanel(QWidget):
         self._slug_edits: dict[str, QLineEdit] = {}
         self._slug_manual: dict[str, bool] = {}
         self._desc_edits: dict[str, QTextEdit] = {}
-        self._seo_title_edits: dict[str, QLineEdit] = {}
-        self._seo_desc_edits: dict[str, QLineEdit] = {}
-        self._seo_h1_edits: dict[str, QLineEdit] = {}
-        self._seo_title_manual: dict[str, bool] = {}
-        self._seo_desc_manual: dict[str, bool] = {}
-        self._seo_h1_manual: dict[str, bool] = {}
         self._aliases_edits: dict[str, QLineEdit] = {}
         self._alias_row_labels: dict[str, QLabel] = {}
         for code, label in _LANGUAGES:
@@ -656,34 +650,10 @@ class EntityEditorPanel(QWidget):
             self._desc_edits[code] = de
             fl.addRow("Описание:", de)
 
-            seo_title = QLineEdit()
-            seo_title.setPlaceholderText("авто из названия")
-            self._seo_title_edits[code] = seo_title
-            self._seo_title_manual[code] = False
-            fl.addRow("SEO title:", seo_title)
-
-            seo_desc = QLineEdit()
-            seo_desc.setPlaceholderText("авто из описания (до 160 симв.)")
-            self._seo_desc_edits[code] = seo_desc
-            self._seo_desc_manual[code] = False
-            fl.addRow("SEO description:", seo_desc)
-
-            seo_h1 = QLineEdit()
-            seo_h1.setPlaceholderText("авто из названия")
-            self._seo_h1_edits[code] = seo_h1
-            self._seo_h1_manual[code] = False
-            fl.addRow("SEO h1:", seo_h1)
-
             self._lang_tabs.addTab(tab, label)
 
             te.textChanged.connect(lambda text, c=code: self._auto_slug(c, text))
-            te.textChanged.connect(lambda text, c=code: self._auto_seo_title(c, text))
-            te.textChanged.connect(lambda text, c=code: self._auto_seo_h1(c, text))
-            de.textChanged.connect(lambda c=code: self._auto_seo_desc(c))
             se.textEdited.connect(lambda text, c=code: self._slug_manual.__setitem__(c, bool(text.strip())))
-            seo_title.textEdited.connect(lambda text, c=code: self._seo_title_manual.__setitem__(c, bool(text.strip())))
-            seo_desc.textEdited.connect(lambda text, c=code: self._seo_desc_manual.__setitem__(c, bool(text.strip())))
-            seo_h1.textEdited.connect(lambda text, c=code: self._seo_h1_manual.__setitem__(c, bool(text.strip())))
 
         tg.addWidget(self._lang_tabs)
         self._root.addWidget(trans_group)
@@ -798,28 +768,6 @@ class EntityEditorPanel(QWidget):
             se.setText(slugify(text))
             se.blockSignals(False)
 
-    def _auto_seo_title(self, code: str, text: str) -> None:
-        if not self._seo_title_manual.get(code):
-            w = self._seo_title_edits[code]
-            w.blockSignals(True)
-            w.setText(text.strip())
-            w.blockSignals(False)
-
-    def _auto_seo_h1(self, code: str, text: str) -> None:
-        if not self._seo_h1_manual.get(code):
-            w = self._seo_h1_edits[code]
-            w.blockSignals(True)
-            w.setText(text.strip())
-            w.blockSignals(False)
-
-    def _auto_seo_desc(self, code: str) -> None:
-        if not self._seo_desc_manual.get(code):
-            desc = self._desc_edits[code].toPlainText().strip()[:160]
-            w = self._seo_desc_edits[code]
-            w.blockSignals(True)
-            w.setText(desc)
-            w.blockSignals(False)
-
     def load_entity(self, entity_type: str, entity_id: int) -> None:
         self._entity_type = entity_type
         self._entity_id = entity_id
@@ -894,22 +842,16 @@ class EntityEditorPanel(QWidget):
             rl.addWidget(btn)
             self._img_layout.addWidget(row)
 
-    def _load_lang(self, lang: str, title: str = "", slug: str = "", desc: str = "",
-                   seo_title: str = "", seo_desc: str = "", seo_h1: str = "") -> None:
+    def _load_lang(self, lang: str, title: str = "", slug: str = "", desc: str = "") -> None:
         """Populate one language tab.
 
         Slug always follows the title (auto-mode stays active) — user must manually
-        edit the slug field to lock it.  SEO fields are locked when they have a
-        server-side value so they are not silently overwritten.
+        edit the slug field to lock it.
         """
         # Slug: never mark as manual on load — always follows title
         self._slug_manual[lang] = False
-        # SEO: lock if server already has a value
-        self._seo_title_manual[lang] = bool(seo_title)
-        self._seo_desc_manual[lang] = bool(seo_desc)
-        self._seo_h1_manual[lang] = bool(seo_h1)
 
-        # Set title — fires textChanged → auto-fills slug + unlocked SEO fields
+        # Set title — fires textChanged → auto-fills slug if unlocked
         self._title_edits[lang].setText(title)
 
         # If server has a slug, override the auto-generated one (blockSignals so
@@ -921,13 +863,6 @@ class EntityEditorPanel(QWidget):
             se.blockSignals(False)
 
         self._desc_edits[lang].setPlainText(desc)
-
-        if seo_title:
-            self._seo_title_edits[lang].setText(seo_title)
-        if seo_desc:
-            self._seo_desc_edits[lang].setText(seo_desc)
-        if seo_h1:
-            self._seo_h1_edits[lang].setText(seo_h1)
 
     def _load_storage_servers(self) -> None:
         class _SLoader(QThread):
@@ -996,9 +931,6 @@ class EntityEditorPanel(QWidget):
                 title=t.title if t else "",
                 slug=t.slug if t else "",
                 desc=t.description if t else "",
-                seo_title=t.seo_title if t else "",
-                seo_desc=t.seo_description if t else "",
-                seo_h1=t.seo_h1 if t else "",
             )
         self._tags_w.set_selected_ids([t.id for t in v.tags if not t.is_category])
         self._cats_w.set_selected_ids([t.id for t in v.tags if t.is_category])
@@ -1045,8 +977,6 @@ class EntityEditorPanel(QWidget):
                 title=t.name if t else "",
                 slug=t.slug if t else "",
                 desc=t.bio if t else "",
-                seo_title=t.seo_title if t else "",
-                seo_desc=t.seo_description if t else "",
             )
             ae = self._aliases_edits.get(lang)
             if ae:
@@ -1105,9 +1035,6 @@ class EntityEditorPanel(QWidget):
                 lang,
                 title=tr.name if tr else "",
                 slug=tr.slug if tr else "",
-                seo_title=tr.seo_title if tr else "",
-                seo_desc=tr.seo_description if tr else "",
-                seo_h1=tr.seo_h1 if tr else "",
             )
             ae = self._aliases_edits.get(lang)
             if ae:
@@ -1245,21 +1172,12 @@ class EntityEditorPanel(QWidget):
             name_val  = self._title_edits[code].text().strip()
             slug_val  = self._slug_edits[code].text().strip() or slugify(name_val)
             desc_val  = self._desc_edits[code].toPlainText().strip()
-            seo_t     = self._seo_title_edits[code].text().strip()
-            seo_d     = self._seo_desc_edits[code].text().strip()
-            seo_h1    = self._seo_h1_edits[code].text().strip()
             if not name_val and not desc_val:
                 continue
             entry: dict = {"language": code, name_field: name_val, "slug": slug_val}
             desc_field = "description" if name_field == "title" else "bio"
             if desc_val:
                 entry[desc_field] = desc_val
-            if seo_t:
-                entry["seo_title"] = seo_t
-            if seo_d:
-                entry["seo_description"] = seo_d
-            if seo_h1:
-                entry["seo_h1"] = seo_h1
             result.append(entry)
         return result
 

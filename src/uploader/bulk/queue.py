@@ -81,7 +81,7 @@ class BulkVideo:
     category_ids: list[int] = field(default_factory=list)
     actor_ids: list[int] = field(default_factory=list)
     studio_ids: list[int] = field(default_factory=list)
-    translations: dict = field(default_factory=dict)  # {lang: {title, slug, description, seo_*}}
+    translations: dict = field(default_factory=dict)  # {lang: {title, slug, description}}
     is_vertical: bool | None = None
     crop_filter: str = ""
     rendition_heights: list[int] = field(default_factory=list)  # empty = use config defaults

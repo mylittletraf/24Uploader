@@ -30,8 +30,6 @@ from uploader.utils.slugify import slugify
 
 log = logging.getLogger(__name__)
 
-_SEO_DESC_MAX = 160
-
 _KIND_OPTIONS: list[tuple[str, str]] = [
     ("Контент-тег", "content"),
     ("Категория", "category"),
@@ -46,15 +44,12 @@ _KIND_OPTIONS: list[tuple[str, str]] = [
 
 
 class _TagLangForm(QWidget):
-    """Per-language form for a tag/category with auto-slug and auto-SEO."""
+    """Per-language form for a tag/category with auto-slug."""
 
     def __init__(self, language: str, parent=None) -> None:
         super().__init__(parent)
         self._language = language
         self._slug_manual = False
-        self._seo_title_manual = False
-        self._seo_desc_manual = False
-        self._seo_h1_manual = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -68,18 +63,6 @@ class _TagLangForm(QWidget):
         self.desc_edit.setPlaceholderText("Описание")
         self.desc_edit.setMaximumHeight(70)
 
-        seo_group = QGroupBox("SEO (авто, редактируется вручную)")
-        seo_form = QFormLayout(seo_group)
-        self.seo_title_edit = QLineEdit()
-        self.seo_title_edit.setPlaceholderText("← из названия")
-        self.seo_desc_edit = QLineEdit()
-        self.seo_desc_edit.setPlaceholderText("← из описания (до 160 символов)")
-        self.seo_h1_edit = QLineEdit()
-        self.seo_h1_edit.setPlaceholderText("← из названия")
-        seo_form.addRow("SEO title:", self.seo_title_edit)
-        seo_form.addRow("SEO desc:", self.seo_desc_edit)
-        seo_form.addRow("SEO h1:", self.seo_h1_edit)
-
         self.aliases_edit = QLineEdit()
         self.aliases_edit.setPlaceholderText("Псевдонимы через запятую")
 
@@ -88,24 +71,15 @@ class _TagLangForm(QWidget):
         form.addRow("Slug:", self.slug_edit)
         form.addRow("Описание:", self.desc_edit)
         layout.addLayout(form)
-        layout.addWidget(seo_group)
 
-        # Debounced timers
+        # Debounced auto-slug from name
         self._name_timer = QTimer()
         self._name_timer.setSingleShot(True)
         self._name_timer.timeout.connect(self._on_name_settled)
         self.name_edit.textChanged.connect(lambda _: self._name_timer.start(350))
 
-        self._desc_timer = QTimer()
-        self._desc_timer.setSingleShot(True)
-        self._desc_timer.timeout.connect(self._on_desc_settled)
-        self.desc_edit.textChanged.connect(lambda: self._desc_timer.start(350))
-
-        # Manual-edit markers (textEdited fires only on user input)
+        # Manual-edit marker (textEdited fires only on user input)
         self.slug_edit.textEdited.connect(lambda t: setattr(self, "_slug_manual", bool(t.strip())))
-        self.seo_title_edit.textEdited.connect(lambda t: setattr(self, "_seo_title_manual", bool(t.strip())))
-        self.seo_desc_edit.textEdited.connect(lambda t: setattr(self, "_seo_desc_manual", bool(t.strip())))
-        self.seo_h1_edit.textEdited.connect(lambda t: setattr(self, "_seo_h1_manual", bool(t.strip())))
 
     def _on_name_settled(self) -> None:
         name = self.name_edit.text().strip()
@@ -113,22 +87,6 @@ class _TagLangForm(QWidget):
             self.slug_edit.blockSignals(True)
             self.slug_edit.setText(slugify(name))
             self.slug_edit.blockSignals(False)
-        if not self._seo_title_manual:
-            self.seo_title_edit.blockSignals(True)
-            self.seo_title_edit.setText(name)
-            self.seo_title_edit.blockSignals(False)
-        if not self._seo_h1_manual:
-            self.seo_h1_edit.blockSignals(True)
-            self.seo_h1_edit.setText(name)
-            self.seo_h1_edit.blockSignals(False)
-
-    def _on_desc_settled(self) -> None:
-        if self._seo_desc_manual:
-            return
-        desc = self.desc_edit.toPlainText().strip()
-        self.seo_desc_edit.blockSignals(True)
-        self.seo_desc_edit.setText(desc[:_SEO_DESC_MAX])
-        self.seo_desc_edit.blockSignals(False)
 
     def to_dict(self) -> dict | None:
         name = self.name_edit.text().strip()
@@ -145,12 +103,6 @@ class _TagLangForm(QWidget):
             t["description"] = desc
         aliases = [a.strip() for a in self.aliases_edit.text().split(",") if a.strip()]
         t["aliases"] = aliases
-        if self.seo_title_edit.text().strip():
-            t["seo_title"] = self.seo_title_edit.text().strip()
-        if self.seo_desc_edit.text().strip():
-            t["seo_description"] = self.seo_desc_edit.text().strip()
-        if self.seo_h1_edit.text().strip():
-            t["seo_h1"] = self.seo_h1_edit.text().strip()
         return t
 
 

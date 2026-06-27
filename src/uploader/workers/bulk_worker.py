@@ -643,9 +643,6 @@ class BulkWorker(QThread):
                     "title": tr.get("title", ""),
                     "slug": tr.get("slug", "") or slugify(tr.get("title", "")),
                     "description": tr.get("description", ""),
-                    **({"seo_title": tr["seo_title"]} if tr.get("seo_title") else {}),
-                    **({"seo_description": tr["seo_description"]} if tr.get("seo_description") else {}),
-                    **({"seo_h1": tr["seo_h1"]} if tr.get("seo_h1") else {}),
                 }
                 for lang, tr in (translations or {}).items()
                 if tr.get("title") or tr.get("description")

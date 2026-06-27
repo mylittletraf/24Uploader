@@ -10,9 +10,6 @@ class Translation(BaseModel):
     title: str = ""
     slug: str = ""
     description: str = ""
-    seo_title: str = ""
-    seo_description: str = ""
-    seo_h1: str = ""
 
 
 class StorageServer(BaseModel):
@@ -126,9 +123,6 @@ class TagTranslation(BaseModel):
     name: str = ""
     slug: str = ""
     description: str = ""
-    seo_title: str = ""
-    seo_description: str = ""
-    seo_h1: str = ""
     aliases: list[str] = Field(default_factory=list)
     faq: list[dict] = Field(default_factory=list)
 
@@ -177,8 +171,6 @@ class ActorTranslation(BaseModel):
     slug: str = ""
     bio: str = ""
     short_bio: str = ""
-    seo_title: str = ""
-    seo_description: str = ""
     aliases: list[str] = Field(default_factory=list)
 
 

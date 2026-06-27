@@ -921,12 +921,6 @@ class EnrichmentPanel(QWidget):
         self._slug_edits: dict[str, QLineEdit] = {}
         self._slug_manual: dict[str, bool] = {}
         self._desc_edits: dict[str, QTextEdit] = {}
-        self._seo_title_edits: dict[str, QLineEdit] = {}
-        self._seo_desc_edits: dict[str, QLineEdit] = {}
-        self._seo_h1_edits: dict[str, QLineEdit] = {}
-        self._seo_title_manual: dict[str, bool] = {}
-        self._seo_desc_manual: dict[str, bool] = {}
-        self._seo_h1_manual: dict[str, bool] = {}
         for code, label in _LANGUAGES:
             tab = QWidget()
             fl = QFormLayout(tab)
@@ -938,46 +932,13 @@ class EnrichmentPanel(QWidget):
             desc_edit = QTextEdit()
             desc_edit.setMaximumHeight(80)
             fl.addRow("Описание:", desc_edit)
-            # SEO fields
-            seo_group = QGroupBox("SEO")
-            seo_fl = QFormLayout(seo_group)
-            seo_fl.setVerticalSpacing(3)
-            seo_title_edit = QLineEdit()
-            seo_title_edit.setPlaceholderText("авто из названия")
-            seo_fl.addRow("SEO-заголовок:", seo_title_edit)
-            seo_desc_edit = QLineEdit()
-            seo_desc_edit.setPlaceholderText("авто из описания (до 160 симв.)")
-            seo_fl.addRow("SEO-описание:", seo_desc_edit)
-            seo_h1_edit = QLineEdit()
-            seo_h1_edit.setPlaceholderText("авто из названия")
-            seo_fl.addRow("H1:", seo_h1_edit)
-            fl.addRow(seo_group)
             self._title_edits[code] = title_edit
             self._slug_edits[code] = slug_edit
             self._slug_manual[code] = False
             self._desc_edits[code] = desc_edit
-            self._seo_title_edits[code] = seo_title_edit
-            self._seo_desc_edits[code] = seo_desc_edit
-            self._seo_h1_edits[code] = seo_h1_edit
-            self._seo_title_manual[code] = False
-            self._seo_desc_manual[code] = False
-            self._seo_h1_manual[code] = False
             self._lang_tabs.addTab(tab, label)
             title_edit.textChanged.connect(lambda text, c=code: self._auto_slug(c, text))
-            title_edit.textChanged.connect(lambda text, c=code: self._auto_seo_title(c, text))
             slug_edit.textEdited.connect(lambda text, c=code: self._slug_manual.__setitem__(c, bool(text.strip())))
-            desc_edit.textChanged.connect(lambda c=code: self._auto_seo_desc(
-                c, self._desc_edits[c].toPlainText()
-            ))
-            seo_title_edit.textEdited.connect(
-                lambda text, c=code: self._seo_title_manual.__setitem__(c, bool(text))
-            )
-            seo_desc_edit.textEdited.connect(
-                lambda text, c=code: self._seo_desc_manual.__setitem__(c, bool(text))
-            )
-            seo_h1_edit.textEdited.connect(
-                lambda text, c=code: self._seo_h1_manual.__setitem__(c, bool(text))
-            )
         mg.addWidget(self._lang_tabs)
         self._root.addWidget(meta_group)
 
@@ -1066,25 +1027,6 @@ class EnrichmentPanel(QWidget):
             se.setText(slugify(text))
             se.blockSignals(False)
 
-    def _auto_seo_title(self, code: str, text: str) -> None:
-        if not self._seo_title_manual.get(code):
-            e = self._seo_title_edits[code]
-            e.blockSignals(True)
-            e.setText(text)
-            e.blockSignals(False)
-        if not self._seo_h1_manual.get(code):
-            e = self._seo_h1_edits[code]
-            e.blockSignals(True)
-            e.setText(text)
-            e.blockSignals(False)
-
-    def _auto_seo_desc(self, code: str, text: str) -> None:
-        if not self._seo_desc_manual.get(code):
-            e = self._seo_desc_edits[code]
-            e.blockSignals(True)
-            e.setText(text[:160])
-            e.blockSignals(False)
-
     def load_video(self, video: BulkVideo) -> None:
         self._current_video = video
         name = Path(video.file_path).name
@@ -1125,16 +1067,6 @@ class EnrichmentPanel(QWidget):
             if existing_slug:
                 self._slug_edits[code].setText(existing_slug)
             self._desc_edits[code].setPlainText(tr.get("description", ""))
-            # Restore SEO fields
-            seo_t = tr.get("seo_title", "")
-            seo_d = tr.get("seo_description", "")
-            seo_h = tr.get("seo_h1", "")
-            self._seo_title_manual[code] = bool(seo_t)
-            self._seo_desc_manual[code] = bool(seo_d)
-            self._seo_h1_manual[code] = bool(seo_h)
-            self._seo_title_edits[code].setText(seo_t)
-            self._seo_desc_edits[code].setText(seo_d)
-            self._seo_h1_edits[code].setText(seo_h)
 
         # Distribute tag_ids to the correct kind widgets using the lookup map
         kind_ids: dict[str, list[int]] = {k: [] for k, _ in _TAG_KINDS}
@@ -1507,15 +1439,6 @@ class EnrichmentPanel(QWidget):
             desc  = self._desc_edits[code].toPlainText().strip()
             if title or desc:
                 tr: dict = {"title": title, "slug": slug, "description": desc}
-                seo_t = self._seo_title_edits[code].text().strip()
-                seo_d = self._seo_desc_edits[code].text().strip()
-                seo_h = self._seo_h1_edits[code].text().strip()
-                if seo_t:
-                    tr["seo_title"] = seo_t
-                if seo_d:
-                    tr["seo_description"] = seo_d
-                if seo_h:
-                    tr["seo_h1"] = seo_h
                 translations[code] = tr
         crop_filter = self._current_crop_filter if self._crop_cb.isChecked() else ""
         self._queue.update_video(
@@ -1623,15 +1546,6 @@ class EnrichmentPanel(QWidget):
             desc = self._desc_edits[code].toPlainText().strip()
             if title or desc:
                 tr: dict = {"language": code, "title": title, "description": desc}
-                seo_t = self._seo_title_edits[code].text().strip()
-                seo_d = self._seo_desc_edits[code].text().strip()
-                seo_h = self._seo_h1_edits[code].text().strip()
-                if seo_t:
-                    tr["seo_title"] = seo_t
-                if seo_d:
-                    tr["seo_description"] = seo_d
-                if seo_h:
-                    tr["seo_h1"] = seo_h
                 translations.append(tr)
         # Always send the full lists (even when empty) so that de-selecting everything
         # actually clears tags/categories/studios/actors on the server.

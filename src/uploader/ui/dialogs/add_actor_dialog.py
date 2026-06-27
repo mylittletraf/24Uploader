@@ -34,8 +34,6 @@ from uploader.utils.slugify import slugify
 
 log = logging.getLogger(__name__)
 
-_SEO_DESC_MAX = 160
-
 # Keep old names as aliases for any external references
 _ATTR_FIELDS = ATTR_FIELDS
 _AttrPicker  = AttrPicker
@@ -80,14 +78,12 @@ class _AttrLoader(QRunnable):
 # ------------------------------------------------------------------ lang form
 
 class _ActorLangForm(QWidget):
-    """Per-language translation form with auto-slug and auto-SEO."""
+    """Per-language translation form with auto-slug."""
 
     def __init__(self, language: str, parent=None) -> None:
         super().__init__(parent)
         self._language = language
         self._slug_manual = False
-        self._seo_title_manual = False
-        self._seo_desc_manual = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -103,35 +99,19 @@ class _ActorLangForm(QWidget):
         self.short_bio_edit = QLineEdit()
         self.short_bio_edit.setPlaceholderText("Краткая биография")
 
-        seo_group = QGroupBox("SEO (авто, редактируется вручную)")
-        seo_form = QFormLayout(seo_group)
-        self.seo_title_edit = QLineEdit()
-        self.seo_title_edit.setPlaceholderText("← из имени")
-        self.seo_desc_edit = QLineEdit()
-        self.seo_desc_edit.setPlaceholderText("← из биографии (до 160 символов)")
-        seo_form.addRow("SEO title:", self.seo_title_edit)
-        seo_form.addRow("SEO desc:", self.seo_desc_edit)
-
         form.addRow("Имя:", self.name_edit)
         form.addRow("Slug:", self.slug_edit)
         form.addRow("Биография:", self.bio_edit)
         form.addRow("Краткая биография:", self.short_bio_edit)
         layout.addLayout(form)
-        layout.addWidget(seo_group)
 
-        # Debounced timers
+        # Debounced auto-slug from name
         self._name_timer = QTimer(singleShot=True)
         self._name_timer.timeout.connect(self._on_name_settled)
         self.name_edit.textChanged.connect(lambda _: self._name_timer.start(350))
 
-        self._bio_timer = QTimer(singleShot=True)
-        self._bio_timer.timeout.connect(self._on_bio_settled)
-        self.bio_edit.textChanged.connect(lambda: self._bio_timer.start(350))
-
-        # Manual-edit markers
+        # Manual-edit marker
         self.slug_edit.textEdited.connect(lambda t: setattr(self, "_slug_manual", bool(t.strip())))
-        self.seo_title_edit.textEdited.connect(lambda t: setattr(self, "_seo_title_manual", bool(t.strip())))
-        self.seo_desc_edit.textEdited.connect(lambda t: setattr(self, "_seo_desc_manual", bool(t.strip())))
 
     def _on_name_settled(self) -> None:
         name = self.name_edit.text().strip()
@@ -139,18 +119,6 @@ class _ActorLangForm(QWidget):
             self.slug_edit.blockSignals(True)
             self.slug_edit.setText(slugify(name))
             self.slug_edit.blockSignals(False)
-        if not self._seo_title_manual:
-            self.seo_title_edit.blockSignals(True)
-            self.seo_title_edit.setText(name)
-            self.seo_title_edit.blockSignals(False)
-
-    def _on_bio_settled(self) -> None:
-        if self._seo_desc_manual:
-            return
-        bio = self.bio_edit.toPlainText().strip()
-        self.seo_desc_edit.blockSignals(True)
-        self.seo_desc_edit.setText(bio[:_SEO_DESC_MAX])
-        self.seo_desc_edit.blockSignals(False)
 
     def to_dict(self) -> dict | None:
         name = self.name_edit.text().strip()
@@ -167,10 +135,6 @@ class _ActorLangForm(QWidget):
         short_bio = self.short_bio_edit.text().strip()
         if short_bio:
             t["short_bio"] = short_bio
-        if self.seo_title_edit.text().strip():
-            t["seo_title"] = self.seo_title_edit.text().strip()
-        if self.seo_desc_edit.text().strip():
-            t["seo_description"] = self.seo_desc_edit.text().strip()
         return t
 
 
