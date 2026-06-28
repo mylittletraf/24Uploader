@@ -253,8 +253,7 @@ class AddTagDialog(QDialog):
             )
         import tempfile
         from pathlib import Path as _P
-        from PIL import Image
-        from uploader.bulk.image_uploader import _open_source, fit_into
+        from uploader.bulk.image_uploader import _open_source, fit_into, prepare_image
         from uploader.upload.factory import upload_single_file
 
         server = self._image_server
@@ -277,11 +276,10 @@ class AddTagDialog(QDialog):
             og_rel: str | None = None
 
             if preview_path:
-                src = _open_source(preview_path)
-                img_preview = src.copy()
-                img_preview.thumbnail((1920, 1080), Image.LANCZOS)
+                kind = self._forced_kind if self._forced_kind != "content" else (self._kind_combo.currentData() or "content")
+                role = {"studio": "studio_preview", "category": "category_poster"}.get(kind, "tag_icon")
                 t = _tmp()
-                img_preview.save(str(t), "WEBP", quality=85)
+                prepare_image(_P(preview_path), role, t)
                 preview_rel = f"{folder}/{slug}/preview.webp"
                 upload_single_file(t, preview_rel, server, creds, mirror_root=self._config.mirror_dir if self._config else "")
 

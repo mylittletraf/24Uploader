@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, QThreadPool, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -25,13 +26,14 @@ from PySide6.QtWidgets import (
 )
 
 from uploader.api.client import ApiClient
-from uploader.api.models import ActorItem, TagItem, VideoDetail
+from uploader.api.models import ActorItem, CollectionItem, TagItem, VideoDetail
 from uploader.bulk.image_uploader import (
-    OG_AUTO_ROLES, prepare_image, prepare_og_image, upload_image_to_storage,
+    CROP_SPECS, OG_AUTO_ROLES, prepare_image, prepare_og_image, upload_image_to_storage,
 )
 from uploader.config import AppConfig
 from uploader.ui.widgets.actor_attr_widget import ATTR_FIELDS, AttrLoader, AttrPicker
 from uploader.ui.widgets.multiselect_widget import SearchableMultiSelect
+from uploader.ui.widgets.video_search_widget import VideoSearchMultiSelect, VideoSearchPicker
 from uploader.utils.slugify import slugify
 
 log = logging.getLogger(__name__)
@@ -48,17 +50,18 @@ _LANGUAGES = [
 # entity_type → image roles available
 IMAGE_ROLES: dict[str, list[tuple[str, str]]] = {
     "video": [("video_poster", "Постер (16:9)")],
-    "actor": [("actor_photo", "Фото (4:3)"), ("actor_cover", "Обложка (2261:389)"), ("actor_og", "OG-изображение")],
-    "tag": [("tag_icon", "Иконка (64×64)"), ("tag_og", "OG-изображение")],
-    "category": [("category_poster", "Постер (300×300)"), ("category_og", "OG-изображение")],
-    "studio": [("studio_preview", "Превью (300×300)"), ("studio_og", "OG-изображение")],
+    "actor": [("actor_photo", "Фото (3:4, 1200×1600)"), ("actor_cover", "Обложка (16:9, 1920×1080)"), ("actor_og", "OG-изображение")],
+    "tag": [("tag_icon", "Превью (1:1, 600×600)"), ("tag_og", "OG-изображение")],
+    "category": [("category_poster", "Превью (1:1, 600×600)"), ("category_og", "OG-изображение")],
+    "studio": [("studio_preview", "Логотип (≤512, прозрачный)"), ("studio_og", "OG-изображение")],
+    "collection": [("collection_cover", "Обложка (16:9, 1920×1080)"), ("collection_og", "OG-изображение")],
 }
 
 
 _IMG_THUMB_SIZES: dict[str, tuple[int, int]] = {
     "video_poster":    (100, 56),
-    "actor_photo":     (72,  54),
-    "actor_cover":     (140, 24),
+    "actor_photo":     (54,  72),
+    "actor_cover":     (140, 79),
     "actor_og":        (72,  38),
     "tag_icon":        (40,  40),
     "tag_og":          (72,  38),
@@ -66,6 +69,8 @@ _IMG_THUMB_SIZES: dict[str, tuple[int, int]] = {
     "category_og":     (72,  38),
     "studio_preview":  (56,  56),
     "studio_og":       (72,  38),
+    "collection_cover": (140, 79),
+    "collection_og":   (72,  38),
 }
 
 
@@ -314,16 +319,18 @@ class _PreviewPanel(QWidget):
         self._video = _VideoPreview()
         root.addWidget(self._video)
 
-        # Actor photo
+        # Actor photo — 3:4 portrait (1200×1600)
         self._photo_lbl = QLabel("<b>Фото</b>")
-        pw, ph = self._W - 12, int((self._W - 12) * 3 // 4)
+        pw = self._W - 12
+        ph = (pw * 4) // 3
         self._photo = _ImageThumb(pw, ph)
         root.addWidget(self._photo_lbl)
         root.addWidget(self._photo)
 
-        # Actor cover
+        # Actor cover — 16:9 (1920×1080)
         self._cover_lbl = QLabel("<b>Обложка</b>")
-        cw, ch = self._W - 12, max(int((self._W - 12) / 5.8), 20)
+        cw = self._W - 12
+        ch = max((cw * 9) // 16, 20)
         self._cover = _ImageThumb(cw, ch)
         root.addWidget(self._cover_lbl)
         root.addWidget(self._cover)
@@ -387,7 +394,7 @@ class _PreviewPanel(QWidget):
             self._photo.load_url(url)
         elif role == "actor_cover":
             self._cover.load_url(url)
-        elif role in ("tag_icon", "category_poster"):
+        elif role in ("tag_icon", "category_poster", "collection_cover", "collection_og"):
             self._img.load_url(url)
 
 
@@ -395,6 +402,7 @@ class _EntityLoader(QThread):
     loaded_video = Signal(object)
     loaded_actor = Signal(object)
     loaded_tag = Signal(object)
+    loaded_collection = Signal(object)
     error = Signal(str)
 
     def __init__(self, api: ApiClient, entity_type: str, entity_id: int, parent=None) -> None:
@@ -431,6 +439,8 @@ class _EntityLoader(QThread):
                     self.loaded_tag.emit(match)
                 else:
                     self.error.emit(f"Студия {self._id} не найдена")
+            elif self._type == "collection":
+                self.loaded_collection.emit(self._api.get_collection(self._id))
         except Exception as e:
             self.error.emit(str(e))
 
@@ -460,6 +470,8 @@ _ROLE_FILENAME: dict[str, str] = {
     "studio_og":       "og",
     "video_poster":    "poster",
     "category_poster": "preview",
+    "collection_cover": "cover",
+    "collection_og":   "og",
 }
 
 
@@ -477,6 +489,7 @@ class _ImageUploadWorker(QThread):
         api: ApiClient,
         config: AppConfig,
         entity_folder: str = "",
+        crop_box: tuple[int, int, int, int] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -486,6 +499,7 @@ class _ImageUploadWorker(QThread):
         self._entity_id = entity_id
         self._entity_slug = entity_slug
         self._entity_folder = entity_folder
+        self._crop_box = crop_box
         self._api = api
         self._config = config
 
@@ -503,15 +517,15 @@ class _ImageUploadWorker(QThread):
 
             with tempfile.NamedTemporaryFile(suffix=".webp", delete=False) as tmp:
                 out_path = Path(tmp.name)
-            prepare_image(self._source, self._role, out_path)
+            prepare_image(self._source, self._role, out_path, crop_box=self._crop_box)
 
             filename = _ROLE_FILENAME.get(self._role, self._role)
             slug = self._entity_slug or str(self._entity_id)
             folder = self._entity_folder or (
                 "tags" if self._entity_type == "tag" else self._entity_type
             )
-            if self._entity_type == "actor":
-                subpath = f"actor/{self._entity_id}/{filename}.webp"
+            if self._entity_type in ("actor", "collection"):
+                subpath = f"{self._entity_type}/{self._entity_id}/{filename}.webp"
             else:
                 subpath = f"{folder}/{slug}/{filename}.webp"
 
@@ -533,6 +547,12 @@ class _ImageUploadWorker(QThread):
                 else:
                     payload["preview_image_path"] = subpath
                 self._api.patch_tag(self._entity_id, payload)
+            elif self._entity_type == "collection":
+                if self._role == "collection_og":
+                    payload["og_image_path"] = subpath
+                else:
+                    payload["cover_image_path"] = subpath
+                self._api.patch_collection(self._entity_id, payload)
             elif self._entity_type == "video":
                 self._api.patch_video(self._entity_id, payload)
 
@@ -542,8 +562,8 @@ class _ImageUploadWorker(QThread):
                 try:
                     prepare_og_image(Path(self._source), og_tmp)
                     og_filename = _ROLE_FILENAME.get(OG_AUTO_ROLES[self._role], "og")
-                    if self._entity_type == "actor":
-                        og_subpath = f"actor/{self._entity_id}/{og_filename}.webp"
+                    if self._entity_type in ("actor", "collection"):
+                        og_subpath = f"{self._entity_type}/{self._entity_id}/{og_filename}.webp"
                     else:
                         og_subpath = f"{folder}/{slug}/{og_filename}.webp"
                     upload_image_to_storage(og_tmp, server, og_subpath, self._config)
@@ -555,6 +575,8 @@ class _ImageUploadWorker(QThread):
                         self._api.patch_actor(self._entity_id, og_payload)
                     elif self._entity_type in ("tag", "category", "studio"):
                         self._api.patch_tag(self._entity_id, og_payload)
+                    elif self._entity_type == "collection":
+                        self._api.patch_collection(self._entity_id, og_payload)
                 except Exception as og_err:
                     log.warning("Auto OG image failed for role %s: %s", self._role, og_err)
                 finally:
@@ -739,6 +761,9 @@ class EntityEditorPanel(QWidget):
         self._tax_group.setMinimumHeight(280)
         self._root.addWidget(self._tax_group, stretch=1)
 
+        # Collection-specific section (params + composition) — only for collections
+        self._build_collection_group()
+
         # Image upload section
         self._img_group = QGroupBox("Изображения")
         self._img_layout = QVBoxLayout(self._img_group)
@@ -768,16 +793,87 @@ class EntityEditorPanel(QWidget):
             se.setText(slugify(text))
             se.blockSignals(False)
 
+    def _build_collection_group(self) -> None:
+        """Collection-only group: scalar params + composition (visible for collections)."""
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QSpinBox
+
+        self._coll_loaded = False
+        self._collection_group = QGroupBox("Коллекция")
+        cg = QVBoxLayout(self._collection_group)
+
+        params_form = QFormLayout()
+        self._coll_sort_mode = QComboBox()
+        for _lbl, _val in [("Новые", "newest"), ("Популярные", "popular"),
+                           ("В тренде", "trending"), ("Больше лайков", "most_liked")]:
+            self._coll_sort_mode.addItem(_lbl, _val)
+        params_form.addRow("Сортировка видео:", self._coll_sort_mode)
+
+        self._coll_is_active = QCheckBox("Активна (видна публично)")
+        params_form.addRow("", self._coll_is_active)
+        self._coll_is_indexable = QCheckBox("Индексируется")
+        self._coll_is_indexable.setChecked(True)
+        params_form.addRow("", self._coll_is_indexable)
+
+        self._coll_sort_order = QSpinBox()
+        self._coll_sort_order.setRange(0, 9999)
+        params_form.addRow("Порядок (sort_order):", self._coll_sort_order)
+
+        self._coll_published_at = QLineEdit()
+        self._coll_published_at.setPlaceholderText("2026-06-28T10:00:00Z (опц.)")
+        params_form.addRow("Дата публикации:", self._coll_published_at)
+
+        self._coll_canonical = QLineEdit()
+        params_form.addRow("Canonical URL:", self._coll_canonical)
+        self._coll_meta_robots = QLineEdit()
+        self._coll_meta_robots.setPlaceholderText("index, follow")
+        params_form.addRow("Meta robots:", self._coll_meta_robots)
+
+        self._coll_priority = QDoubleSpinBox()
+        self._coll_priority.setRange(0.0, 1.0)
+        self._coll_priority.setSingleStep(0.1)
+        self._coll_priority.setValue(0.5)
+        params_form.addRow("Sitemap priority:", self._coll_priority)
+        self._coll_changefreq = QComboBox()
+        for _cf in ["always", "hourly", "daily", "weekly", "monthly", "yearly", "never"]:
+            self._coll_changefreq.addItem(_cf, _cf)
+        self._coll_changefreq.setCurrentText("weekly")
+        params_form.addRow("Sitemap changefreq:", self._coll_changefreq)
+        cg.addLayout(params_form)
+
+        # Composition: include/exclude tags & actors (client-side preloaded)
+        self._coll_include_tags = SearchableMultiSelect(label="Включить теги")
+        self._coll_include_tags.set_compact(item_width=160, max_height=110)
+        self._coll_exclude_tags = SearchableMultiSelect(label="Исключить теги")
+        self._coll_exclude_tags.set_compact(item_width=160, max_height=90)
+        self._coll_include_actors = SearchableMultiSelect(label="Включить актёров")
+        self._coll_include_actors.set_compact(item_width=190, max_height=110)
+        self._coll_exclude_actors = SearchableMultiSelect(label="Исключить актёров")
+        self._coll_exclude_actors.set_compact(item_width=190, max_height=90)
+        for w in (self._coll_include_tags, self._coll_exclude_tags,
+                  self._coll_include_actors, self._coll_exclude_actors):
+            cg.addWidget(w)
+
+        # Pinned videos + cover video (server-side search)
+        self._coll_pinned_videos = VideoSearchMultiSelect(self._api, label="Закреплённые видео")
+        cg.addWidget(self._coll_pinned_videos)
+        self._cover_video_picker = VideoSearchPicker(self._api, label="Видео-обложка")
+        cg.addWidget(self._cover_video_picker)
+
+        self._collection_group.setVisible(False)
+        self._root.addWidget(self._collection_group)
+
     def load_entity(self, entity_type: str, entity_id: int) -> None:
         self._entity_type = entity_type
         self._entity_id = entity_id
         self._entity_slug = ""
         self._header_lbl.setText(f"<b>Загрузка {entity_type} #{entity_id}...</b>")
         self._rebuild_image_section()
+        self._coll_loaded = False
         self._loader = _EntityLoader(self._api, entity_type, entity_id)
         self._loader.loaded_video.connect(self._populate_video)
         self._loader.loaded_actor.connect(self._populate_actor)
         self._loader.loaded_tag.connect(self._populate_tag)
+        self._loader.loaded_collection.connect(self._populate_collection)
         self._loader.error.connect(lambda e: self._header_lbl.setText(f"Ошибка: {e}"))
         self._loader.start()
 
@@ -786,6 +882,7 @@ class EntityEditorPanel(QWidget):
         self._attr_group.setVisible(entity_type == "actor")
         is_tag = entity_type in ("tag", "category", "studio")
         self._tag_attrs_group.setVisible(is_tag)
+        self._collection_group.setVisible(entity_type == "collection")
         show_aliases = entity_type == "actor" or is_tag
         for code in self._aliases_edits:
             self._aliases_edits[code].setVisible(show_aliases)
@@ -795,6 +892,8 @@ class EntityEditorPanel(QWidget):
             self._load_taxonomy()
         elif entity_type == "actor":
             self._load_actor_attrs()
+        elif entity_type == "collection":
+            self._load_collection_options()
 
     @property
     def _effective_img_type(self) -> str:
@@ -1059,6 +1158,50 @@ class EntityEditorPanel(QWidget):
                 else:
                     self._update_img_status("tag_og", og_url)
 
+    def _populate_collection(self, c: CollectionItem) -> None:
+        self._entity_slug = str(c.id)
+        self._entity_folder = "collection"
+        self._header_lbl.setText(f"<b>Коллекция #{c.id}</b>  {c.name}")
+        for lang in self._title_edits:
+            tr = next((x for x in c.translations if x.language == lang), None)
+            self._load_lang(
+                lang,
+                title=tr.title if tr else "",
+                slug=tr.slug if tr else "",
+                desc=tr.short_description if tr else "",
+            )
+        # Scalars
+        for i in range(self._coll_sort_mode.count()):
+            if self._coll_sort_mode.itemData(i) == c.sort_mode:
+                self._coll_sort_mode.setCurrentIndex(i)
+                break
+        self._coll_is_active.setChecked(c.is_active)
+        self._coll_is_indexable.setChecked(c.is_indexable)
+        self._coll_sort_order.setValue(c.sort_order or 0)
+        self._coll_published_at.setText(c.published_at or "")
+        self._coll_canonical.setText(c.canonical_url or "")
+        self._coll_meta_robots.setText(c.meta_robots or "")
+        self._coll_priority.setValue(c.priority if c.priority is not None else 0.5)
+        cf_idx = self._coll_changefreq.findData(c.changefreq)
+        if cf_idx >= 0:
+            self._coll_changefreq.setCurrentIndex(cf_idx)
+        # Composition
+        self._coll_include_tags.set_selected_ids(c.include_tags)
+        self._coll_exclude_tags.set_selected_ids(c.exclude_tags)
+        self._coll_include_actors.set_selected_ids(c.include_actors)
+        self._coll_exclude_actors.set_selected_ids(c.exclude_actors)
+        self._coll_pinned_videos.set_selected_ids(c.pinned_videos)
+        self._cover_video_picker.set_value(c.cover_video_id)
+        # Images
+        cover_url = self._media_url(c.image_storage_id, c.cover_image_path or c.cover_image)
+        self._preview.show_tag_image(cover_url, "Обложка")
+        if cover_url:
+            self._update_img_status("collection_cover", cover_url)
+        og_url = self._media_url(c.image_storage_id, c.og_image_path or c.og_image)
+        if og_url:
+            self._update_img_status("collection_og", og_url)
+        self._coll_loaded = True
+
     def _update_img_status(self, role_key: str, url_or_path: str) -> None:
         w = self._img_group.findChild(QLabel, f"img_status_{role_key}")
         if w:
@@ -1112,6 +1255,36 @@ class EntityEditorPanel(QWidget):
         ))
         self._tax_loader.start()
 
+    def _load_collection_options(self) -> None:
+        """Preload tags + actors for the collection include/exclude multiselects.
+        Videos are NOT preloaded — they use server-side search on demand."""
+        class _CollOptLoader(QThread):
+            done = Signal(list, list)
+
+            def __init__(self, api, parent=None):
+                super().__init__(parent)
+                self._api = api
+
+            def run(self):
+                try:
+                    tags = self._api.get_tags()
+                    actors = self._api.get_actors()
+                    self.done.emit(tags, actors)
+                except Exception:
+                    self.done.emit([], [])
+
+        def _apply(tags, actors):
+            tag_items = [(x.id, x.name) for x in tags]
+            actor_items = [(x.id, x.name) for x in actors]
+            self._coll_include_tags.set_items(tag_items)
+            self._coll_exclude_tags.set_items(tag_items)
+            self._coll_include_actors.set_items(actor_items)
+            self._coll_exclude_actors.set_items(actor_items)
+
+        self._coll_opt_loader = _CollOptLoader(self._api)
+        self._coll_opt_loader.done.connect(_apply)
+        self._coll_opt_loader.start()
+
     # ------------------------------------------------------------------ image upload
 
     def _on_upload_image(self, role: str, status_lbl: QLabel) -> None:
@@ -1120,6 +1293,29 @@ class EntityEditorPanel(QWidget):
         )
         if not path:
             return
+
+        # For fixed-size raster roles let the user frame the crop interactively,
+        # with the rectangle locked to the role's aspect ratio. OG images are fit
+        # without cropping, so they skip this step.
+        crop_box = None
+        spec = CROP_SPECS.get(role)
+        if spec is not None and not role.endswith("_og"):
+            from uploader.ui.widgets.crop_dialog import CropDialog
+            aspect = spec[0] / spec[1]
+            if role == "video_poster":
+                # Poster orientation follows the picked image: a portrait source
+                # → 9:16 (shorts), otherwise 16:9. prepare_image auto-detects the
+                # same way, so the locked crop and the final output stay consistent.
+                from PySide6.QtGui import QImageReader
+                sz = QImageReader(path).size()
+                if sz.isValid() and sz.height() > sz.width():
+                    aspect = 9 / 16
+            dlg = CropDialog(path, aspect=aspect,
+                             title=f"Обрезка · {role}", parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            crop_box = dlg.crop_box()
+
         status_lbl.setText("Загрузка...")
         worker = _ImageUploadWorker(
             source=Path(path),
@@ -1128,6 +1324,7 @@ class EntityEditorPanel(QWidget):
             entity_id=self._entity_id,
             entity_slug=self._entity_slug,
             entity_folder=self._entity_folder,
+            crop_box=crop_box,
             api=self._api,
             config=self._config,
         )
@@ -1162,11 +1359,14 @@ class EntityEditorPanel(QWidget):
                 self._save_actor()
             elif self._entity_type in ("tag", "category", "studio"):
                 self._save_tag()
+            elif self._entity_type == "collection":
+                self._save_collection()
             QMessageBox.information(self, "Сохранено", "Изменения сохранены.")
         except Exception as e:
             QMessageBox.critical(self, "Ошибка", str(e))
 
-    def _build_translations(self, name_field: str = "title") -> list[dict]:
+    def _build_translations(self, name_field: str = "title",
+                            desc_field: str | None = None) -> list[dict]:
         result = []
         for code, _ in _LANGUAGES:
             name_val  = self._title_edits[code].text().strip()
@@ -1175,9 +1375,9 @@ class EntityEditorPanel(QWidget):
             if not name_val and not desc_val:
                 continue
             entry: dict = {"language": code, name_field: name_val, "slug": slug_val}
-            desc_field = "description" if name_field == "title" else "bio"
+            field = desc_field or ("description" if name_field == "title" else "bio")
             if desc_val:
-                entry[desc_field] = desc_val
+                entry[field] = desc_val
             result.append(entry)
         return result
 
@@ -1250,3 +1450,29 @@ class EntityEditorPanel(QWidget):
         if trans:
             payload["translations"] = trans
         self._api.patch_tag(self._entity_id, payload)
+
+    def _save_collection(self) -> None:
+        payload: dict = {}
+        trans = self._build_translations("title", desc_field="short_description")
+        if trans:
+            payload["translations"] = trans
+        # Scalars
+        payload["sort_mode"]    = self._coll_sort_mode.currentData() or "newest"
+        payload["is_active"]    = self._coll_is_active.isChecked()
+        payload["is_indexable"] = self._coll_is_indexable.isChecked()
+        payload["sort_order"]   = self._coll_sort_order.value()
+        payload["published_at"] = self._coll_published_at.text().strip() or None
+        payload["canonical_url"] = self._coll_canonical.text().strip()
+        payload["meta_robots"]  = self._coll_meta_robots.text().strip()
+        payload["priority"]     = round(self._coll_priority.value(), 2)
+        payload["changefreq"]   = self._coll_changefreq.currentData() or "weekly"
+        # Composition — only when options finished loading, otherwise the empty
+        # widgets would wipe the server-side sets (PATCH replaces M2M wholesale).
+        if self._coll_loaded:
+            payload["include_tags"]   = self._coll_include_tags.get_selected_ids()
+            payload["exclude_tags"]   = self._coll_exclude_tags.get_selected_ids()
+            payload["include_actors"] = self._coll_include_actors.get_selected_ids()
+            payload["exclude_actors"] = self._coll_exclude_actors.get_selected_ids()
+            payload["pinned_videos"]  = self._coll_pinned_videos.get_selected_ids()
+            payload["cover_video_id"] = self._cover_video_picker.value()
+        self._api.patch_collection(self._entity_id, payload)

@@ -18,6 +18,7 @@ from uploader.api.models import (
     VideoCreateRequest,
 )
 from uploader.utils.slugify import slugify
+from uploader.utils.video_title import ensure_title
 from uploader.bulk.queue import (
     VIDEO_STATUS_ENCODED,
     VIDEO_STATUS_ENCODING,
@@ -34,6 +35,7 @@ from uploader.ffmpeg.encoder import build_rendition_cmd, filter_renditions
 from uploader.ffmpeg.hls import build_master_playlist, build_rendition_hls_cmd
 from uploader.ffmpeg.pool import EncodeError, EncodeJob, EncodePool
 from uploader.ffmpeg.probe import ProbeError, ProbeResult, run_ffprobe
+from uploader.ffmpeg.workspace import clean_encode_artifacts
 from uploader.ffmpeg.screenshots import build_screenshots_cmd
 from uploader.ffmpeg.trailer import (
     build_concat_cmd,
@@ -452,6 +454,10 @@ class BulkWorker(QThread):
         crop: str = "",
         rendition_heights: list[int] | None = None,
     ) -> dict | None:
+        # Wipe encode outputs left over from a previous (possibly crashed) session
+        # so a partial/corrupt rendition can never be reused by this run.
+        clean_encode_artifacts(temp)
+
         if rendition_heights:
             renditions = set(rendition_heights) | MANDATORY_RENDITIONS
         else:
@@ -530,7 +536,8 @@ class BulkWorker(QThread):
             cmd = build_rendition_hls_cmd(mp4, m3u8, seg)
             result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(temp))
             if result.returncode != 0 and not self._cancelled:
-                self._fail(vid_id, f"HLS {h}p failed: {result.stderr[-300:]}")
+                log.error("HLS %sp ffmpeg failed (full stderr):\n%s", h, result.stderr)
+                self._fail(vid_id, f"HLS {h}p failed: {result.stderr[-1500:]}")
                 return None
             p = temp / f"{h}.mp4"
             if p.exists():
@@ -637,7 +644,7 @@ class BulkWorker(QThread):
             actors=all_actors,
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
-            translations=[
+            translations=ensure_title([
                 {
                     "language": lang,
                     "title": tr.get("title", ""),
@@ -646,7 +653,7 @@ class BulkWorker(QThread):
                 }
                 for lang, tr in (translations or {}).items()
                 if tr.get("title") or tr.get("description")
-            ],
+            ], file_path),
             is_publish=False,
             is_vertical=is_vertical,
         )

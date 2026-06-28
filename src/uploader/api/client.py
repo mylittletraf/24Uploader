@@ -9,6 +9,8 @@ import httpx
 from uploader.api.models import (
     ActorItem,
     ActorListResponse,
+    CollectionItem,
+    CollectionListResponse,
     CompleteUploadRequest,
     CompleteUploadResponse,
     StorageServer,
@@ -264,6 +266,42 @@ class ApiClient:
 
     def get_studios(self, q: str = "", lang: str = "ru", limit: int = 200) -> list[TagItem]:
         return self.get_tags(kind="studio", lang=lang, limit=limit, q=q)
+
+    # ------------------------------------------------------------------ collections
+
+    def get_collections(
+        self,
+        q: str = "",
+        lang: str = "ru",
+        is_active: bool | None = None,
+        missing_language: str = "",
+        missing_translations: bool = False,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> CollectionListResponse:
+        params: dict[str, Any] = {"lang": lang, "limit": limit, "offset": offset}
+        if q:
+            params["q"] = q
+        if is_active is not None:
+            params["is_active"] = "true" if is_active else "false"
+        if missing_language:
+            params["missing_language"] = missing_language
+        if missing_translations:
+            params["missing_translations"] = "true"
+        resp = self._request("GET", "/admin/collections/", params=params)
+        return CollectionListResponse.model_validate(resp.json())
+
+    def get_collection(self, collection_id: int) -> CollectionItem:
+        resp = self._request("GET", f"/admin/collections/{collection_id}/")
+        return CollectionItem.model_validate(resp.json())
+
+    def create_collection(self, payload: dict) -> CollectionItem:
+        resp = self._request("POST", "/admin/collections/", json=payload)
+        return CollectionItem.model_validate(resp.json())
+
+    def patch_collection(self, collection_id: int, payload: dict) -> CollectionItem:
+        resp = self._request("PATCH", f"/admin/collections/{collection_id}/", json=payload)
+        return CollectionItem.model_validate(resp.json())
 
 
 def _raise_for_status(resp: httpx.Response) -> None:

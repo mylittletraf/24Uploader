@@ -64,11 +64,15 @@ def get_uploader(
     else:
         raise UnsupportedBackendError(f"Unknown backend: {backend!r}")
 
-    if mirror_root and getattr(server_info, "name", ""):
+    if mirror_root:
+        # VideoStorageInfo (video/image upload responses) has no `name`, so fall
+        # back to a stable folder derived from backend+id — otherwise videos were
+        # never mirrored while named entity-image servers were.
+        server_name = getattr(server_info, "name", "") or f"{backend}-{getattr(server_info, 'id', '')}"
         uploader = MirrorUploader(
             uploader,
             mirror_root=mirror_root,
-            server_name=server_info.name,
+            server_name=server_name,
             upload_base=server_info.upload_path,
         )
 

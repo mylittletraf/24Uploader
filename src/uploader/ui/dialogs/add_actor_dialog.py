@@ -278,16 +278,17 @@ class AddActorDialog(QDialog):
 
     # ------------------------------------------------------------------ submit
 
-    def _upload_image(self, local_path: str, rel_path: str) -> tuple[int, str]:
-        """Convert to webp, upload to image-storage. Returns (storage_id, rel_path). Raises on failure."""
+    def _upload_image(self, local_path: str, rel_path: str,
+                      role: str = "actor_photo") -> tuple[int, str]:
+        """Convert to webp (per *role* spec), upload to image-storage.
+        Returns (storage_id, rel_path). Raises on failure."""
         if not self._image_server:
             raise RuntimeError(
                 "Image-сервер не задан. Откройте Настройки → Серверы и выберите Image-сервер."
             )
         import tempfile
         from pathlib import Path as _P
-        from PIL import Image
-        from uploader.bulk.image_uploader import _open_source
+        from uploader.bulk.image_uploader import prepare_image
         from uploader.upload.factory import upload_single_file
 
         server = self._image_server
@@ -299,9 +300,7 @@ class AddActorDialog(QDialog):
 
         tmp = _P(tempfile.mktemp(suffix=".webp"))
         try:
-            img = _open_source(local_path)
-            img.thumbnail((1920, 1080), Image.LANCZOS)
-            img.save(str(tmp), "WEBP", quality=85)
+            prepare_image(_P(local_path), role, tmp)
             creds = self._config.get_server_creds(server.id) if self._config else {}
             upload_single_file(tmp, rel_path, server, creds, mirror_root=self._config.mirror_dir if self._config else "")
             return server.id, rel_path
@@ -368,14 +367,16 @@ class AddActorDialog(QDialog):
             try:
                 if self._photo_picker.selected_path:
                     sid, path = self._upload_image(
-                        self._photo_picker.selected_path, f"actors/{uid}/photo.webp"
+                        self._photo_picker.selected_path, f"actors/{uid}/photo.webp",
+                        role="actor_photo",
                     )
                     data["image_storage_id"] = sid
                     data["photo_path"] = path
 
                 if self._cover_picker.selected_path:
                     sid, path = self._upload_image(
-                        self._cover_picker.selected_path, f"actors/{uid}/cover.webp"
+                        self._cover_picker.selected_path, f"actors/{uid}/cover.webp",
+                        role="actor_cover",
                     )
                     if "image_storage_id" not in data:
                         data["image_storage_id"] = sid

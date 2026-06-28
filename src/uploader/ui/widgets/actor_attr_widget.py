@@ -69,6 +69,11 @@ class AttrPicker(QWidget):
         super().__init__(parent)
         self._kind = kind
         self._api = api
+        # The value the actor should have selected. Remembered even if the item
+        # list hasn't loaded yet, so an async load_items() can apply it later
+        # instead of silently dropping the selection (which would wipe the
+        # attribute on save).
+        self._desired_id: int | None = None
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -76,7 +81,7 @@ class AttrPicker(QWidget):
 
         self._combo = QComboBox()
         self._combo.addItem("— не задано —", None)
-        self._combo.currentIndexChanged.connect(lambda _: self.value_changed.emit())
+        self._combo.currentIndexChanged.connect(self._on_index_changed)
         layout.addWidget(self._combo, stretch=1)
 
         refresh_btn = QPushButton("↻")
@@ -91,17 +96,24 @@ class AttrPicker(QWidget):
         add_btn.clicked.connect(self._add_new)
         layout.addWidget(add_btn)
 
+    def _on_index_changed(self, _idx: int) -> None:
+        # A real selection change (user, or _add_new) becomes the new desired
+        # value so a later load_items()/refresh keeps it instead of reverting.
+        self._desired_id = self._combo.currentData()
+        self.value_changed.emit()
+
     def load_items(self, tags: list[TagItem]) -> None:
-        current_id = self._combo.currentData()
+        # Re-apply the desired value (set via set_value or a prior selection) once
+        # the items exist — this is what fixes the load-order race that dropped
+        # the actor's attribute when items arrived after set_value().
+        target = self._desired_id
         self._combo.blockSignals(True)
         self._combo.clear()
         self._combo.addItem("— не задано —", None)
         for tag in tags:
             self._combo.addItem(tag.name or tag.slug or str(tag.id), tag.id)
-        if current_id is not None:
-            idx = self._combo.findData(current_id)
-            if idx >= 0:
-                self._combo.setCurrentIndex(idx)
+        idx = self._combo.findData(target) if target is not None else 0
+        self._combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._combo.blockSignals(False)
 
     def _refresh(self) -> None:
@@ -121,19 +133,16 @@ class AttrPicker(QWidget):
             self._combo.addItem(tag.name or tag.slug or str(tag.id), tag.id)
             idx = self._combo.findData(tag.id)
             if idx >= 0:
-                self._combo.setCurrentIndex(idx)
+                self._combo.setCurrentIndex(idx)  # updates _desired_id via signal
 
     def value(self) -> int | None:
         return self._combo.currentData()
 
     def set_value(self, tag_id: int | None) -> None:
-        if tag_id is None:
-            self._combo.blockSignals(True)
-            self._combo.setCurrentIndex(0)
-            self._combo.blockSignals(False)
-        else:
-            idx = self._combo.findData(tag_id)
-            if idx >= 0:
-                self._combo.blockSignals(True)
-                self._combo.setCurrentIndex(idx)
-                self._combo.blockSignals(False)
+        # Remember the target even if the item isn't in the combo yet — load_items()
+        # will apply it once the list arrives.
+        self._desired_id = tag_id
+        idx = self._combo.findData(tag_id) if tag_id is not None else 0
+        self._combo.blockSignals(True)
+        self._combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._combo.blockSignals(False)

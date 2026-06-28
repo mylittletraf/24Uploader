@@ -35,6 +35,7 @@ ENTITY_TYPES = [
     ("boobs_type", "Тип груди"),
     ("hair_color", "Цвет волос"),
     ("eye_color",  "Цвет глаз"),
+    ("collection", "Коллекции"),
 ]
 
 # Kinds that map to the tag API (get_tags(kind=...))
@@ -115,6 +116,17 @@ class _ListLoader(QThread):
                         "slug": t.slug,
                         "videos": str(t.videos_count),
                         "preview": "✓" if t.preview_image else "",
+                    })
+            elif self._entity_type == "collection":
+                resp = self._api.get_collections(q=self._q, offset=self._offset, limit=PAGE_SIZE)
+                total = resp.count
+                for c in resp.results:
+                    rows.append({
+                        "id": c.id,
+                        "name": c.name or c.slug,
+                        "slug": c.slug,
+                        "active": "✓" if c.is_active else "",
+                        "videos": str(c.videos_count),
                     })
             self.loaded.emit(rows, total)
         except Exception as e:
@@ -220,7 +232,7 @@ class EntityListWidget(QWidget):
     def _editor_entity_type(self) -> str:
         """Map list entity type → entity editor type (all tag sub-kinds → 'tag')."""
         t = self._current_type
-        if t in ("video", "actor", "category", "studio"):
+        if t in ("video", "actor", "category", "studio", "collection"):
             return t
         return "tag"
 
@@ -238,6 +250,7 @@ class EntityListWidget(QWidget):
             "boobs_type": "＋ Добавить тип груди",
             "hair_color": "＋ Добавить цвет волос",
             "eye_color":  "＋ Добавить цвет глаз",
+            "collection": "＋ Добавить коллекцию",
         }
         self._add_btn.setText(labels.get(self._type_combo.currentData(), "＋ Добавить"))
         self._load()
@@ -253,6 +266,12 @@ class EntityListWidget(QWidget):
         elif kind == "actor":
             from uploader.ui.dialogs.add_actor_dialog import AddActorDialog
             dlg = AddActorDialog(self._api, config=self._config, parent=self)
+            if dlg.exec():
+                self._offset = 0
+                self._load()
+        elif kind == "collection":
+            from uploader.ui.dialogs.add_collection_dialog import AddCollectionDialog
+            dlg = AddCollectionDialog(self._api, config=self._config, parent=self)
             if dlg.exec():
                 self._offset = 0
                 self._load()
@@ -290,7 +309,7 @@ class EntityListWidget(QWidget):
         headers = [{"id": "ID", "title": "Название", "name": "Имя", "status": "Статус",
                     "duration": "Длит.", "published": "Опубл.", "gender": "Пол",
                     "videos": "Видео", "photo": "Фото", "slug": "Slug",
-                    "preview": "Превью"}.get(k, k) for k in cols]
+                    "preview": "Превью", "active": "Активна"}.get(k, k) for k in cols]
         headers.append("")
         self._table.setHorizontalHeaderLabels(headers)
         self._table.setRowCount(len(rows))

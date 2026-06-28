@@ -117,5 +117,8 @@ def build_concat_cmd(list_txt_path: str, output_path: str) -> list[str]:
         "-safe", "0",
         "-i", list_txt_path,
         "-c", "copy",
+        # Move the moov atom to the front so the concatenated trailer starts
+        # playing/streaming immediately (segments are faststart, copy is not).
+        "-movflags", "+faststart",
         output_path,
     ]

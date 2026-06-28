@@ -13,16 +13,30 @@ log = logging.getLogger(__name__)
 
 # Target dimensions per entity type (width, height). None = preserve original.
 CROP_SPECS: dict[str, tuple[int, int] | None] = {
-    "video_poster":    (1920, 1080),  # 16:9, no downscale from source — handled specially
-    "actor_photo":     (800, 600),    # 4:3
-    "actor_cover":     (3840, 661),   # ~2261:389 per spec
-    "category_poster": (300, 300),    # 1:1
-    "tag_icon":        (64, 64),      # 1:1 (circular display, square source)
+    "video_poster":    (1920, 1080),  # 16:9 (9:16 for vertical) — handled specially
+    "actor_photo":     (1200, 1600),  # 3:4 portrait, no upscale below MIN_SPECS floor
+    "actor_cover":     (1920, 1080),  # 16:9
+    "category_poster": (600, 600),    # 1:1 object-cover
+    "tag_icon":        (600, 600),    # 1:1 object-cover (round avatar in header)
+    # Collections (SeoCollection): one cover_image serves both the /collections
+    # card (1280×720) and the detail banner (1920×1080) — upload the larger so it
+    # works for both. cover_poster is derived from cover_video, not uploaded here.
+    "collection_cover": (1920, 1080),  # 16:9
     # OG images — 1200×630 (1.91:1) for all entity types
     "actor_og":        (1200, 630),
     "tag_og":          (1200, 630),
     "category_og":     (1200, 630),
     "studio_og":       (1200, 630),
+    "collection_og":   (1200, 630),
+}
+
+# Roles where a small source must not be upscaled to the full CROP_SPECS target:
+# the image keeps its native resolution down to this floor (same aspect ratio).
+MIN_SPECS: dict[str, tuple[int, int]] = {
+    "actor_photo":      (600, 800),  # 3:4
+    "category_poster":  (400, 400),  # 1:1
+    "tag_icon":         (400, 400),  # 1:1
+    "collection_cover": (640, 360),  # 16:9
 }
 
 # When the primary image is uploaded, automatically also create an OG image from the same source.
@@ -32,6 +46,7 @@ OG_AUTO_ROLES: dict[str, str] = {
     "tag_icon":        "tag_og",
     "category_poster": "category_og",
     "studio_preview":  "studio_og",
+    "collection_cover": "collection_og",
 }
 
 # Poster variants: (filename, ratio_w, ratio_h, sort_order)
@@ -92,6 +107,37 @@ def fit_into(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
     return canvas
 
 
+def _fit_square_bounded(img: Image.Image, max_side: int, min_side: int) -> Image.Image:
+    """Contain *img* in a transparent square whose side = clamp(longest, min, max).
+
+    For logos: the image is never cropped, its longest side is scaled to the
+    square side (downscaled if larger than *max_side*, upscaled only up to
+    *min_side*), and the shorter side is padded with transparency.
+    """
+    w, h = img.size
+    side = max(min_side, min(max_side, max(w, h)))
+    return fit_into(img, side, side)
+
+
+def resize_bounded(
+    img: Image.Image, max_w: int, max_h: int, min_w: int, min_h: int
+) -> Image.Image:
+    """Center-crop to the target ratio, then scale into the [min, max] box.
+
+    The aspect ratio of (max_w, max_h) must equal that of (min_w, min_h). Large
+    sources are downscaled to (max_w, max_h); sources already inside the box keep
+    their native resolution (no upscaling); sources below the floor are upscaled
+    only up to (min_w, min_h). Ratio is preserved throughout.
+    """
+    cropped = _crop_to_ratio(img, max_w, max_h)
+    cw, _ch = cropped.size
+    if cw >= max_w:
+        return cropped.resize((max_w, max_h), Image.LANCZOS)
+    if cw <= min_w:
+        return cropped.resize((min_w, min_h), Image.LANCZOS)
+    return cropped  # native resolution, already within bounds
+
+
 def _crop_to_ratio(img: Image.Image, ratio_w: int, ratio_h: int) -> Image.Image:
     """Pure center-crop to ratio_w:ratio_h without any scaling."""
     src_w, src_h = img.size
@@ -138,28 +184,45 @@ def prepare_image(
     source: Path,
     entity_type: str,
     output_path: Path,
+    crop_box: tuple[int, int, int, int] | None = None,
 ) -> Path:
     """
     Resize/crop source image for the given entity type, save as WebP to output_path.
-    For 'video_poster': keeps original resolution (no upscale), just ensures 16:9 crop.
+    Behavior per role: 'video_poster' → 16:9 (or 9:16 for vertical sources),
+    capped/floored; 'studio_preview' → logo contained in a transparent square;
+    '*_og' → fit into 1.91:1 without cropping; roles in MIN_SPECS → object-cover
+    capped at the target and never upscaled below the floor; others → object-cover.
+    If `crop_box` (left, top, right, bottom in source pixels) is given — e.g. from
+    an interactive crop dialog — the source is cropped to it first; the box is
+    expected to already match the target aspect ratio, so the subsequent resize
+    does not cut anything further.
     Returns output_path.
     """
     spec = CROP_SPECS.get(entity_type)
     img = _open_source(source)
+    if crop_box is not None:
+        img = img.crop(crop_box)
 
     if entity_type == "video_poster":
-        # 16:9 crop from original without downscaling
-        src_w, src_h = img.size
-        target_h = src_h
-        target_w = (src_h * 16) // 9
-        if target_w > src_w:
-            # Source is taller than 16:9 — crop height instead
-            target_w = src_w
-            target_h = (src_w * 9) // 16
-        img = resize_and_crop(img, target_w, target_h)
+        # Orientation-aware: 16:9 for horizontal, 9:16 for vertical (shorts).
+        # Capped at the recommended size, floored at the minimum, native in between.
+        w, h = img.size
+        if h > w:
+            img = resize_bounded(img, 1080, 1920, 720, 1280)   # shorts poster
+        else:
+            img = resize_bounded(img, 1920, 1080, 640, 360)     # video poster
+    elif entity_type == "studio_preview":
+        # Studio logo: contained (not cropped) in a transparent square, longest
+        # side 256..512 px. Needs a transparent PNG/WebP source to look right.
+        img = _fit_square_bounded(img, max_side=512, min_side=256)
     elif entity_type.endswith("_og") and spec is not None:
         # OG images: fit the whole image without cropping the sides.
         img = fit_into(img, spec[0], spec[1])
+    elif entity_type in MIN_SPECS and spec is not None:
+        # Roles with a minimum resolution: cap at the target, never upscale below
+        # the floor (e.g. actor photo 1200×1600, min 600×800).
+        mn = MIN_SPECS[entity_type]
+        img = resize_bounded(img, spec[0], spec[1], mn[0], mn[1])
     elif spec is not None:
         img = resize_and_crop(img, spec[0], spec[1])
 

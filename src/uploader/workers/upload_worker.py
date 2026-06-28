@@ -22,6 +22,7 @@ from uploader.upload.base import UploadError
 from uploader.upload.factory import get_uploader
 from uploader.utils.size_estimator import estimate_total
 from uploader.utils.slugify import slugify
+from uploader.utils.video_title import ensure_title
 from uploader.constants import (
     MANDATORY_RENDITIONS,
     UPLOAD_RETRY_ATTEMPTS,
@@ -44,11 +45,12 @@ def _apply_upload_path_override(storage_info, override_base: str):
 
 class UploadWorker(QThread):
     file_started     = Signal(str)
-    file_progress    = Signal(str, int, int)  # filename, bytes_sent, total
+    # qint64: byte counts exceed 32-bit int for files/uploads larger than ~2 GB
+    file_progress    = Signal(str, "qint64", "qint64")  # filename, bytes_sent, total
     file_finished    = Signal(str)
     stage_changed    = Signal(str)            # "create" | "upload" | "complete" | "verify"
     upload_speed     = Signal(float)          # bytes/sec
-    overall_progress = Signal(int, int)       # bytes_done, bytes_total
+    overall_progress = Signal("qint64", "qint64")       # bytes_done, bytes_total
     all_finished     = Signal(str, str)       # status, message
     error            = Signal(str)
     log_line         = Signal(str)
@@ -108,7 +110,7 @@ class UploadWorker(QThread):
             actors=session.actor_ids,
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
-            translations=session.translations,
+            translations=ensure_title(session.translations, session.source_path),
             is_vertical=session.is_vertical,
         )
         try:
@@ -431,7 +433,8 @@ class BulkUploadWorker(QThread):
 
     progress         = Signal(str, float)   # stage, pct
     upload_speed     = Signal(float)        # bytes/sec
-    overall_progress = Signal(int, int)     # bytes_done, bytes_total
+    # qint64: byte counts exceed 32-bit int for uploads larger than ~2 GB
+    overall_progress = Signal("qint64", "qint64")     # bytes_done, bytes_total
     log_line         = Signal(str)
     video_published  = Signal(int)          # local queue video_id on success
     error            = Signal(int, str)     # local queue video_id, message
@@ -573,7 +576,7 @@ class BulkUploadWorker(QThread):
             ),
             estimated_video_size_bytes=est_video,
             estimated_images_size_bytes=est_images,
-            translations=[
+            translations=ensure_title([
                 {
                     "language": lang,
                     "title": tr.get("title", ""),
@@ -582,7 +585,7 @@ class BulkUploadWorker(QThread):
                 }
                 for lang, tr in (translations or {}).items()
                 if tr.get("title") or tr.get("description")
-            ],
+            ], file_path),
             is_publish=False,
             is_vertical=is_vertical,
         )

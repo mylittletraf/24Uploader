@@ -56,6 +56,9 @@ _THUMB_W = 200
 _THUMB_H = 112   # 16:9
 _PREVIEW_W = 480
 _PREVIEW_H = 270
+# Video player preview on the bulk page — enlarged 30% from the original 320×180.
+_VIDEO_PREVIEW_W = 720
+_VIDEO_PREVIEW_H = 405   # 16:9
 
 
 # ── Async frame capture helpers ─────────────────────────────────────────────
@@ -368,11 +371,11 @@ class _LocalVideoPreview(QWidget):
 
         from PySide6.QtWidgets import QStackedWidget
         self._stack = QStackedWidget()
-        self._stack.setFixedSize(320, 180)
+        self._stack.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
 
         # Index 0 — poster / placeholder (shown when not playing)
         self._poster_lbl = QLabel("нет обложки")
-        self._poster_lbl.setFixedSize(320, 180)
+        self._poster_lbl.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
         self._poster_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._poster_lbl.setStyleSheet(
             "background:#111; border:1px solid #30363d; color:#666; font-size:11px;"
@@ -381,7 +384,7 @@ class _LocalVideoPreview(QWidget):
 
         # Index 1 — VLC render target (native window, no Qt painting)
         self._video_frame = QFrame()
-        self._video_frame.setFixedSize(320, 180)
+        self._video_frame.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
         self._video_frame.setStyleSheet("background:#000;")
         # WA_NativeWindow gives a stable HWND for VLC's set_hwnd().
         # WA_PaintOnScreen is deliberately NOT set: it disables Qt double-buffering
@@ -471,7 +474,8 @@ class _LocalVideoPreview(QWidget):
             px = QPixmap(poster_path)
             if not px.isNull():
                 self._poster_lbl.setPixmap(
-                    px.scaled(320, 180, Qt.AspectRatioMode.KeepAspectRatio,
+                    px.scaled(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H,
+                               Qt.AspectRatioMode.KeepAspectRatio,
                                Qt.TransformationMode.SmoothTransformation)
                 )
                 return

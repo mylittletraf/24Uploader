@@ -11,6 +11,7 @@ from uploader.ffmpeg.frame_capture import FrameCaptureError, capture_frame
 from uploader.ffmpeg.hls import build_master_playlist, build_rendition_hls_cmd
 from uploader.ffmpeg.pool import EncodeError, EncodeJob, EncodePool
 from uploader.ffmpeg.probe import ProbeError, ProbeResult, run_ffprobe
+from uploader.ffmpeg.workspace import clean_encode_artifacts
 from uploader.ffmpeg.screenshots import build_screenshots_cmd
 from uploader.ffmpeg.trailer import (
     build_concat_cmd,
@@ -70,6 +71,11 @@ class EncodeWorker(QThread):
         encode_results: dict = {}
 
         # ---- Stage: renditions ------------------------------------------------
+        # Wipe encode outputs left over from a previous (possibly crashed) session
+        # so a partial/corrupt rendition can never be reused by this run. Source,
+        # screenshots and poster the user already picked are left untouched.
+        clean_encode_artifacts(temp)
+
         self.stage_started.emit("renditions")
         jobs: list[EncodeJob] = []
         for height in sorted(session.selected_renditions):
@@ -128,7 +134,8 @@ class EncodeWorker(QThread):
             hls_cmd = build_rendition_hls_cmd(mp4_path, m3u8_path, seg_pattern)
             result = subprocess.run(hls_cmd, capture_output=True, text=True, cwd=str(temp))
             if result.returncode != 0 and not self._cancelled:
-                self.error.emit("hls", f"HLS {h}p failed:\n{result.stderr[-500:]}")
+                log.error("HLS %sp ffmpeg failed (full stderr):\n%s", h, result.stderr)
+                self.error.emit("hls", f"HLS {h}p failed:\n{result.stderr[-1500:]}")
                 return
             self.log_line.emit(f"HLS {h}p готов")
             self.stage_progress.emit("hls", (i + 1) / len(heights))

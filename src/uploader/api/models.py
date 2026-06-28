@@ -61,6 +61,7 @@ class VideoStorageInfo(BaseModel):
 
     id: int
     backend: str
+    name: str = ""
     public_base_url: str = ""
     upload_host: str = ""
     upload_port: int = 22
@@ -213,6 +214,69 @@ class ActorListResponse(BaseModel):
     next: str | None = None
     previous: str | None = None
     results: list[ActorItem] = Field(default_factory=list)
+
+
+# ---- Collections (SeoCollection) -----------------------------------------
+
+class CollectionTranslation(BaseModel):
+    language: str
+    title: str = ""
+    slug: str = ""
+    h1: str = ""
+    seo_title: str = ""
+    seo_description: str = ""
+    short_description: str = ""
+    content: str = ""
+
+
+class CollectionItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: int
+    uuid: str | None = None
+    is_active: bool = False
+    is_indexable: bool = True
+    published_at: str | None = None
+    sort_order: int = 0
+    sort_mode: str = "newest"
+    image_storage_id: int | None = None
+    cover_image_path: str | None = None
+    og_image_path: str | None = None
+    cover_video_id: int | None = None
+    canonical_url: str = ""
+    meta_robots: str = ""
+    priority: float = 0.5
+    changefreq: str = "weekly"
+    created_at: str = ""
+    updated_at: str = ""
+    # M2M composition (id lists; PATCH replaces the whole set)
+    include_tags: list[int] = Field(default_factory=list)
+    exclude_tags: list[int] = Field(default_factory=list)
+    include_actors: list[int] = Field(default_factory=list)
+    exclude_actors: list[int] = Field(default_factory=list)
+    pinned_videos: list[int] = Field(default_factory=list)
+    # read-only (assembled by API)
+    videos_count: int = 0
+    cover_image: str | None = None
+    og_image: str | None = None
+    cover_poster: dict | None = None
+    missing_languages: list[str] = Field(default_factory=list)
+    translations: list[CollectionTranslation] = Field(default_factory=list)
+    # Flat title/slug for the chosen language (may be null when missing).
+    name: str = Field(default="", validation_alias=AliasChoices("name", "title"))
+    slug: str = ""
+
+    @field_validator("name", "slug", mode="before")
+    @classmethod
+    def _none_to_empty(cls, v: object) -> object:
+        return "" if v is None else v
+
+
+class CollectionListResponse(BaseModel):
+    count: int
+    next: str | None = None
+    previous: str | None = None
+    results: list[CollectionItem] = Field(default_factory=list)
 
 
 # ---- Video list / detail (bulk-uploader-v2 spec) -------------------------
