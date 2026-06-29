@@ -40,6 +40,7 @@ _KIND_OPTIONS: list[tuple[str, str]] = [
     ("Тип груди", "boobs_type"),
     ("Цвет волос", "hair_color"),
     ("Цвет глаз", "eye_color"),
+    ("Этническая принадлежность", "ethnicity"),
 ]
 
 
@@ -124,6 +125,7 @@ class AddTagDialog(QDialog):
             "category": "Категорию", "studio": "Студию", "country": "Страну",
             "body_type": "Телосложение", "bra_size": "Размер груди",
             "boobs_type": "Тип груди", "hair_color": "Цвет волос", "eye_color": "Цвет глаз",
+            "ethnicity": "Этничность",
         }.get(kind, "Тег")
         self.setWindowTitle(f"Добавить: {_kind_label}")
         self.setMinimumWidth(480)
@@ -188,7 +190,7 @@ class AddTagDialog(QDialog):
         else:
             kind = self._kind_combo.currentData() or "content"
         keys = ["is_category", "is_studio", "is_country", "is_body_type", "is_bra_size",
-                "is_boobs_type", "is_hair_color", "is_eye_color"]
+                "is_boobs_type", "is_hair_color", "is_eye_color", "is_ethnicity"]
         flags = dict.fromkeys(keys, False)
         if kind != "content" and f"is_{kind}" in keys:
             flags[f"is_{kind}"] = True
@@ -236,6 +238,7 @@ class AddTagDialog(QDialog):
             "boobs_type": "boobs_type",
             "hair_color": "hair_color",
             "eye_color":  "eye_color",
+            "ethnicity":  "ethnicity",
         }.get(kind, "tags")
 
     def _upload_images(

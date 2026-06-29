@@ -1302,6 +1302,34 @@ class EnrichmentPanel(QWidget):
         self._tax_loader.finished.connect(self._on_taxonomy_loaded)
         self._tax_loader.start()
 
+    def reload_actors(self) -> None:
+        """Re-fetch the actor list from the server (e.g. after new actors were
+        added via the in-app editor) and refresh the «Доп. актёры» selector.
+        Current selection is preserved because the widget keeps checked ids on
+        reload."""
+        from PySide6.QtCore import QThread
+
+        class _ActorReloader(QThread):
+            def __init__(self, api, parent=None):
+                super().__init__(parent)
+                self.api = api
+                self.actors = []
+
+            def run(self):
+                try:
+                    self.actors = self.api.get_actors(limit=500)
+                except Exception:
+                    self.actors = []
+
+        def _on_done():
+            self._actors_widget.set_items(
+                [(a.id, a.name) for a in self._actor_reload_thread.actors]
+            )
+
+        self._actor_reload_thread = _ActorReloader(self._api)  # pin for thread lifetime
+        self._actor_reload_thread.finished.connect(_on_done)
+        self._actor_reload_thread.start()
+
     def _load_attr_tag_lists(self) -> None:
         from PySide6.QtCore import QThreadPool
         # AttrLoader emits `done` 6 times (once per kind), so it can't be released on first

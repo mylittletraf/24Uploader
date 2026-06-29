@@ -353,6 +353,7 @@ class AddActorDialog(QDialog):
             ("boobs_type_id", "boobs_type"),
             ("hair_color_id", "hair_color"),
             ("eye_color_id",  "eye_color"),
+            ("ethnicity_id",  "ethnicity"),
         ]:
             v = self._attr_pickers[kind].value()
             if v is not None:

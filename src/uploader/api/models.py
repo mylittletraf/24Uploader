@@ -140,6 +140,7 @@ class TagItem(BaseModel):
     is_boobs_type: bool = False
     is_hair_color: bool = False
     is_eye_color: bool = False
+    is_ethnicity: bool = False
     is_active: bool = True
     is_indexable: bool = True
     sort_order: int = 0
@@ -175,6 +176,12 @@ class ActorTranslation(BaseModel):
     aliases: list[str] = Field(default_factory=list)
 
 
+class CommonTagLabel(BaseModel):
+    uuid: str | None = None
+    name: str = ""
+    slug: str = ""
+
+
 class ActorItem(BaseModel):
     id: int
     uuid: str | None = None
@@ -204,6 +211,11 @@ class ActorItem(BaseModel):
     boobs_type_id: int | None = None
     hair_color_id: int | None = None
     eye_color_id: int | None = None
+    ethnicity_id: int | None = None
+    measurements: str = ""
+    piercings: str = ""
+    has_tattoos: bool = False
+    common_tags: list[CommonTagLabel] = Field(default_factory=list)
     name: str = ""
     slug: str = ""
     translations: list[ActorTranslation] = Field(default_factory=list)

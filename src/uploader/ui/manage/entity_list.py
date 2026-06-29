@@ -35,12 +35,14 @@ ENTITY_TYPES = [
     ("boobs_type", "Тип груди"),
     ("hair_color", "Цвет волос"),
     ("eye_color",  "Цвет глаз"),
+    ("ethnicity",  "Этническая принадлежность"),
     ("collection", "Коллекции"),
 ]
 
 # Kinds that map to the tag API (get_tags(kind=...))
 _TAG_KINDS: frozenset[str] = frozenset(
-    {"content", "country", "body_type", "bra_size", "boobs_type", "hair_color", "eye_color"}
+    {"content", "country", "body_type", "bra_size", "boobs_type", "hair_color",
+     "eye_color", "ethnicity"}
 )
 
 PAGE_SIZE = 50
@@ -250,6 +252,7 @@ class EntityListWidget(QWidget):
             "boobs_type": "＋ Добавить тип груди",
             "hair_color": "＋ Добавить цвет волос",
             "eye_color":  "＋ Добавить цвет глаз",
+            "ethnicity":  "＋ Добавить этничность",
             "collection": "＋ Добавить коллекцию",
         }
         self._add_btn.setText(labels.get(self._type_combo.currentData(), "＋ Добавить"))

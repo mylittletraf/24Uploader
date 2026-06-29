@@ -391,6 +391,11 @@ class BulkPanel(QWidget):
         add_btn.clicked.connect(self._on_add_folders)
         tl.addWidget(add_btn)
 
+        refresh_actors_btn = QPushButton("↻ Обновить актёров")
+        refresh_actors_btn.setToolTip("Перечитать список актёров с сервера")
+        refresh_actors_btn.clicked.connect(self._on_refresh_actors)
+        tl.addWidget(refresh_actors_btn)
+
         tl.addStretch()
 
         self._stats_label = QLabel("")
@@ -625,6 +630,12 @@ class BulkPanel(QWidget):
             if skipped:
                 msg += f"\nПропущено папок: {skipped}"
             QMessageBox.information(self, "Импорт завершён", msg)
+
+    def _on_refresh_actors(self) -> None:
+        """Re-fetch actors from the server so newly-added ones appear in the list."""
+        self._enrichment_panel.reload_actors()
+        self._stats_label.setText("Список актёров обновлён")
+        QTimer.singleShot(2500, lambda: self._stats_label.setText(""))
 
     # ------------------------------------------------------------------ targeted operations
 

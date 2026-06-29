@@ -455,6 +455,7 @@ def _tag_storage_folder(t) -> str:
     if getattr(t, "is_boobs_type", False): return "boobs_type"
     if getattr(t, "is_hair_color", False): return "hair_color"
     if getattr(t, "is_eye_color", False):  return "eye_color"
+    if getattr(t, "is_ethnicity", False):  return "ethnicity"
     return "tags"
 
 
@@ -695,6 +696,7 @@ class EntityEditorPanel(QWidget):
             ("Тип груди",           "boobs_type"),
             ("Цвет волос",          "hair_color"),
             ("Цвет глаз",           "eye_color"),
+            ("Этническая принадлежность", "ethnicity"),
         ]:
             self._tag_kind_combo.addItem(_lbl, _val)
         tag_meta_form.addRow("Тип:", self._tag_kind_combo)
@@ -740,11 +742,25 @@ class EntityEditorPanel(QWidget):
         self._is_indexable_cb = QCheckBox("Индексируется")
         self._is_indexable_cb.setChecked(True)
         attr_form.addRow("", self._is_indexable_cb)
+        self._measurements_edit = QLineEdit()
+        self._measurements_edit.setPlaceholderText("90-60-90")
+        attr_form.addRow("Параметры:", self._measurements_edit)
+        self._piercings_edit = QLineEdit()
+        self._piercings_edit.setPlaceholderText("пупок, язык")
+        attr_form.addRow("Пирсинг:", self._piercings_edit)
+        self._has_tattoos_cb = QCheckBox("Есть татуировки")
+        attr_form.addRow("", self._has_tattoos_cb)
         self._attr_pickers: dict[str, AttrPicker] = {}
         for kind, label in ATTR_FIELDS:
             picker = AttrPicker(kind, self._api)
             self._attr_pickers[kind] = picker
             attr_form.addRow(f"{label}:", picker)
+        self._common_tags_w = SearchableMultiSelect(label="Общие теги (контент + категории)")
+        self._common_tags_w.set_expand(item_width=160)
+        self._pending_common_tags: list = []
+        self._common_by_uuid: dict | None = None
+        self._common_by_slug: dict = {}
+        attr_form.addRow(self._common_tags_w)
         self._attr_group.setVisible(False)
         self._root.addWidget(self._attr_group)
 
@@ -1098,12 +1114,17 @@ class EntityEditorPanel(QWidget):
         self._wikidata_edit.setText(a.wikidata_id or "")
         self._ext_links_edit.setPlainText("\n".join(a.external_links))
         self._is_indexable_cb.setChecked(a.is_indexable)
+        self._measurements_edit.setText(a.measurements or "")
+        self._piercings_edit.setText(a.piercings or "")
+        self._has_tattoos_cb.setChecked(a.has_tattoos)
         if a.og_image_path:
             self._update_img_status("actor_og", a.og_image_path)
         for kind, _ in ATTR_FIELDS:
             picker = self._attr_pickers.get(kind)
             if picker:
                 picker.set_value(getattr(a, f"{kind}_id", None))
+        self._pending_common_tags = a.common_tags
+        self._apply_common_tags()
 
     @staticmethod
     def _kind_for_tag(t: TagItem) -> str:
@@ -1115,6 +1136,7 @@ class EntityEditorPanel(QWidget):
         if getattr(t, "is_boobs_type", False): return "boobs_type"
         if getattr(t, "is_hair_color", False): return "hair_color"
         if getattr(t, "is_eye_color",  False): return "eye_color"
+        if getattr(t, "is_ethnicity",  False): return "ethnicity"
         return "content"
 
     def _populate_tag(self, t: TagItem) -> None:
@@ -1224,6 +1246,57 @@ class EntityEditorPanel(QWidget):
         # GC its signals object mid-flight (0xC0000005).
         self._attr_loader = loader
         QThreadPool.globalInstance().start(loader)
+        self._load_common_tags()
+
+    def _load_common_tags(self) -> None:
+        """Load content tags + categories for the actor's «Общие теги» multiselect.
+        Runs independently from actor data; selection is applied via _apply_common_tags
+        once both the option list and the actor's common_tags labels are available."""
+        self._common_by_uuid = None  # not loaded yet
+        self._common_by_slug = {}
+
+        class _CommonLoader(QThread):
+            done = Signal(list)  # list[TagItem] (content + categories)
+
+            def __init__(self, api, parent=None):
+                super().__init__(parent)
+                self._api = api
+
+            def run(self):
+                try:
+                    all_tags = self._api.get_tags(is_category=False)
+                    content = [
+                        t for t in all_tags
+                        if not (t.is_country or t.is_body_type or t.is_bra_size
+                                or t.is_boobs_type or t.is_hair_color or t.is_eye_color
+                                or t.is_ethnicity or t.is_studio)
+                    ]
+                    cats = self._api.get_tags(is_category=True)
+                    self.done.emit(content + cats)
+                except Exception:
+                    self.done.emit([])
+
+        def _on_done(tags: list) -> None:
+            self._common_tags_w.set_items([(t.id, t.name) for t in tags])
+            self._common_by_uuid = {t.uuid: t.id for t in tags if t.uuid}
+            self._common_by_slug = {t.slug: t.id for t in tags if t.slug}
+            self._apply_common_tags()
+
+        self._common_loader = _CommonLoader(self._api)
+        self._common_loader.done.connect(_on_done)
+        self._common_loader.start()
+
+    def _apply_common_tags(self) -> None:
+        """Preselect the actor's current common tags once options are loaded.
+        Server returns labels ({uuid,name,slug}) without PK, so map via uuid (fallback slug)."""
+        if self._common_by_uuid is None:
+            return  # options not loaded yet — will be applied when the loader finishes
+        ids: list[int] = []
+        for lbl in self._pending_common_tags or []:
+            tid = self._common_by_uuid.get(lbl.uuid) or self._common_by_slug.get(lbl.slug)
+            if tid:
+                ids.append(tid)
+        self._common_tags_w.set_selected_ids(ids)
 
     def _load_taxonomy(self) -> None:
         class _TaxLoader(QThread):
@@ -1239,7 +1312,8 @@ class EntityEditorPanel(QWidget):
                     tags = [
                         t for t in all_tags
                         if not (t.is_country or t.is_body_type or t.is_bra_size
-                                or t.is_boobs_type or t.is_hair_color or t.is_eye_color)
+                                or t.is_boobs_type or t.is_hair_color or t.is_eye_color
+                                or t.is_ethnicity)
                     ]
                     cats = self._api.get_tags(is_category=True)
                     actors = self._api.get_actors()
@@ -1425,11 +1499,18 @@ class EntityEditorPanel(QWidget):
         ext_links = [u.strip() for u in self._ext_links_edit.toPlainText().splitlines() if u.strip()]
         payload["external_links"] = ext_links
         payload["is_indexable"] = self._is_indexable_cb.isChecked()
+        payload["measurements"] = self._measurements_edit.text().strip()
+        payload["piercings"] = self._piercings_edit.text().strip()
+        payload["has_tattoos"] = self._has_tattoos_cb.isChecked()
         for kind, _ in ATTR_FIELDS:
             picker = self._attr_pickers.get(kind)
             if picker:
                 val = picker.value()
                 payload[f"{kind}_id"] = val  # None clears the attribute on server
+        # Common tags use set-semantics on PATCH (empty list clears). Only send once the
+        # option list has loaded — otherwise an empty widget would wipe the set on save.
+        if self._common_by_uuid is not None:
+            payload["common_tag_ids"] = self._common_tags_w.get_selected_ids()
         if payload:
             self._api.patch_actor(self._entity_id, payload)
 
@@ -1441,7 +1522,8 @@ class EntityEditorPanel(QWidget):
             t["aliases"] = [a.strip() for a in ae.text().split(",") if a.strip()] if ae else []
         # Kind flags from the combo
         _IS_KEYS = ["is_category", "is_studio", "is_country", "is_body_type",
-                    "is_bra_size", "is_boobs_type", "is_hair_color", "is_eye_color"]
+                    "is_bra_size", "is_boobs_type", "is_hair_color", "is_eye_color",
+                    "is_ethnicity"]
         kind = self._tag_kind_combo.currentData() or "content"
         kind_flags: dict = dict.fromkeys(_IS_KEYS, False)
         if kind != "content" and f"is_{kind}" in _IS_KEYS:

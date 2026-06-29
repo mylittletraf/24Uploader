@@ -14,6 +14,7 @@ ATTR_FIELDS: list[tuple[str, str]] = [
     ("boobs_type", "Тип груди"),
     ("hair_color", "Цвет волос"),
     ("eye_color",  "Цвет глаз"),
+    ("ethnicity",  "Этническая принадлежность"),
 ]
 
 

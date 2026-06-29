@@ -364,6 +364,7 @@ class BulkWorker(QThread):
             "bra_size":   "bra_size_id",
             "boobs_type": "boobs_type_id",
             "country":    "country_id",
+            "ethnicity":  "ethnicity_id",
         }.items():
             direct_id = info_attrs.get(f"{attr_key}_id")
             if direct_id is not None:
@@ -417,6 +418,7 @@ class BulkWorker(QThread):
             "is_category": False, "is_country": False, "is_body_type": False,
             "is_bra_size": False, "is_boobs_type": False,
             "is_hair_color": False, "is_eye_color": False,
+            "is_ethnicity": False,
         }
         if kind != "content":
             _kind_flags[f"is_{kind}"] = True
