@@ -631,10 +631,11 @@ class QueueWidget(QWidget):
         menu.setStyleSheet(_MENU_CSS)
 
         if n == 1:
-            # ── Edit ──
-            edit_act = QAction("✏  Редактировать", self)
-            edit_act.triggered.connect(lambda: self.video_selected.emit(vid_id))
-            menu.addAction(edit_act)
+            # ── Publish = upload + publish in one step ──
+            pub_top_act = QAction("⬆✔  Опубликовать", self)
+            pub_top_act.setToolTip("Загрузить на сервер и опубликовать")
+            pub_top_act.triggered.connect(lambda: self.upload_requested.emit([vid_id], True))
+            menu.addAction(pub_top_act)
             menu.addSeparator()
 
             # ── Status-dependent actions ──
@@ -675,11 +676,6 @@ class QueueWidget(QWidget):
                     self.encode_requested.emit([vid_id]),
                 ))
                 menu.addAction(reenc_act)
-
-            if status == VIDEO_STATUS_READY:
-                pub_act = QAction("✔  Опубликовать", self)
-                pub_act.triggered.connect(lambda: self.publish_requested.emit([vid_id]))
-                menu.addAction(pub_act)
 
             menu.addSeparator()
 

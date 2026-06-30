@@ -9,6 +9,19 @@ _CORNER_EXPR: dict[str, tuple[str, str]] = {
     "bottom-right": ("W-w-ox", "H-h-oy"),
 }
 
+# Bake a non-square sample aspect ratio into pixel dimensions so anamorphic
+# sources (e.g. a vertical clip stored in a 1920x1080 coded frame) become true
+# square-pixel video before the target scale. For square pixels dar == iw/ih,
+# so this resolves to scale=iw:ih + setsar=1 — a no-op.
+SAR_NORMALIZE = "scale=trunc(ih*dar/2)*2:ih,setsar=1"
+
+
+def _base_scale(height: int, is_vertical: bool, crop: str) -> str:
+    """crop (coded space) -> SAR normalize -> scale to target short side."""
+    scale = f"scale={height}:-2" if is_vertical else f"scale=-2:{height}"
+    parts = [p for p in (crop, SAR_NORMALIZE, scale) if p]
+    return ",".join(parts)
+
 
 def build_filter_complex(
     height: int,
@@ -34,8 +47,7 @@ def build_filter_complex(
     wm_chain = f"format=rgba,{scale_part}{opacity_part}" if (scale_part or opacity_part) else "format=rgba"
     wm_chain = wm_chain.rstrip(",")
 
-    base_scale = f"scale={height}:-2" if is_vertical else f"scale=-2:{height}"
-    base_filter = f"{crop},{base_scale}" if crop else base_scale
+    base_filter = _base_scale(height, is_vertical, crop)
     return (
         f"[0:v]{base_filter}[base];"
         f"[1:v]{wm_chain}[wm];"
@@ -44,5 +56,4 @@ def build_filter_complex(
 
 
 def vf_scale(height: int, is_vertical: bool = False, crop: str = "") -> str:
-    scale = f"scale={height}:-2" if is_vertical else f"scale=-2:{height}"
-    return f"{crop},{scale}" if crop else scale
+    return _base_scale(height, is_vertical, crop)

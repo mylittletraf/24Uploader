@@ -76,6 +76,21 @@ def run_ffprobe(path: str) -> ProbeResult:
     w = int(video.get("width", 0))
     h = int(video.get("height", 0))
 
+    # Correct for non-square pixels (anamorphic video). Some files store a
+    # vertical clip inside a landscape coded frame (e.g. 1920x1080) with a
+    # sample aspect ratio that squeezes it back to portrait on display. Use the
+    # display dimensions (coded size * SAR) so orientation matches what plays.
+    sar = video.get("sample_aspect_ratio") or "1:1"
+    try:
+        sar_num, sar_den = (int(x) for x in sar.split(":"))
+    except (ValueError, TypeError):
+        sar_num, sar_den = 1, 1
+    if sar_num > 0 and sar_den > 0 and sar_num != sar_den:
+        disp_w = round(w * sar_num / sar_den)
+        disp_h = h
+    else:
+        disp_w, disp_h = w, h
+
     # Detect rotation from container tag and Display Matrix side_data
     rotate = 0
     tags = video.get("tags") or {}
@@ -93,9 +108,9 @@ def run_ffprobe(path: str) -> ProbeResult:
                 break
 
     if abs(rotate % 360) in (90, 270):
-        effective_w, effective_h = h, w
+        effective_w, effective_h = disp_h, disp_w
     else:
-        effective_w, effective_h = w, h
+        effective_w, effective_h = disp_w, disp_h
 
     is_vertical = effective_h > effective_w
 

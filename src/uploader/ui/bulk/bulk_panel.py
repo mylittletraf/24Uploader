@@ -459,14 +459,26 @@ class BulkPanel(QWidget):
         self._spinner_timer.setInterval(200)
         self._spinner_timer.timeout.connect(self._tick_spinner)
 
-        # Main splitter: queue (left) | enrichment (right)
+        # Main splitter: left column (videos над тегами) | enrichment editor (right)
+        _handle_css = "QSplitter::handle { background-color: #30363d; }"
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.setStyleSheet(
-            "QSplitter::handle { background-color: #30363d; width: 1px; }"
-        )
+        splitter.setStyleSheet(_handle_css)
 
-        # Left: queue widget
+        # Editor panel — its tags/categories/studios/actors accordion is hosted
+        # externally (bottom-left) so tags get much more room.
+        self._enrichment_panel = EnrichmentPanel(
+            self._config, self._api, self._queue, external_taxonomy=True
+        )
+        self._enrichment_panel.video_saved.connect(self._on_enrichment_saved)
+        self._enrichment_panel.video_published.connect(self._on_video_published)
+        self._enrichment_panel.video_delete_requested.connect(self._on_video_delete_requested)
+
+        # Left column: vertical split — videos (top) над тегами/категориями/студиями/актёрами (bottom)
+        left_split = QSplitter(Qt.Orientation.Vertical)
+        left_split.setChildrenCollapsible(False)
+        left_split.setStyleSheet(_handle_css)
+
         self._queue_widget = QueueWidget(self._queue)
         self._queue_widget.video_selected.connect(self._on_video_selected)
         self._queue_widget.encode_requested.connect(self._on_encode_requested)
@@ -477,14 +489,17 @@ class BulkPanel(QWidget):
         self._queue_widget.actor_delete_requested.connect(self._on_actor_delete_requested)
         self._queue_widget.cancel_requested.connect(self._on_pause)
         self._queue_widget.fill_titles_requested.connect(self._on_fill_titles_requested)
-        splitter.addWidget(self._queue_widget)
+        left_split.addWidget(self._queue_widget)
+
+        tax_widget = self._enrichment_panel.taxonomy_widget()
+        tax_widget.setMinimumHeight(240)
+        left_split.addWidget(tax_widget)
+        # Tags area gets the larger share of the column height.
+        left_split.setSizes([280, 560])
+        splitter.addWidget(left_split)
 
         # Right: enrichment panel or placeholder
         right = QStackedWidget()
-        self._enrichment_panel = EnrichmentPanel(self._config, self._api, self._queue)
-        self._enrichment_panel.video_saved.connect(self._on_enrichment_saved)
-        self._enrichment_panel.video_published.connect(self._on_video_published)
-        self._enrichment_panel.video_delete_requested.connect(self._on_video_delete_requested)
         right.addWidget(self._enrichment_panel)
 
         placeholder = QLabel("Выберите видео для редактирования")
@@ -498,7 +513,7 @@ class BulkPanel(QWidget):
         self._right_stack = right
         splitter.addWidget(right)
 
-        splitter.setSizes([550, 550])
+        splitter.setSizes([620, 580])
         root.addWidget(splitter, stretch=1)
 
     # ------------------------------------------------------------------ actions

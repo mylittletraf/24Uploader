@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -11,11 +12,21 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 log = logging.getLogger(__name__)
+
+# Russian alphabetical order: 'ё' collates right after 'е' (its natural place),
+# everything else by case-folded code point (Cyrillic а-я sorts correctly).
+_RU_COLLATE = {"ё": "е￿", "Ё": "е￿"}
+
+
+def _ru_sort_key(name: str) -> str:
+    s = (name or "").strip().casefold()
+    return "".join(_RU_COLLATE.get(ch, ch) for ch in s)
 
 
 class SearchableMultiSelect(QWidget):
@@ -33,6 +44,11 @@ class SearchableMultiSelect(QWidget):
         self._items: dict[int, str] = {}       # id -> display name
         self._selected: dict[int, str] = {}    # id -> display name
         self._on_add: Callable | None = None
+        # Table-grid layout state (set by set_compact / set_expand).
+        self._grid_mode: bool = False
+        self._grid_min_w: int = 160
+        self._grid_max_w: int = 380
+        self._grid_row_h: int = 24
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -101,40 +117,48 @@ class SearchableMultiSelect(QWidget):
     def set_status(self, text: str) -> None:
         self._status_label.setText(text)
 
-    def set_compact(self, item_width: int = 180, max_height: int = 150) -> None:
-        """Display items in a wrapping grid instead of a vertical list."""
-        from PySide6.QtCore import QSize
-        self._list.setFlow(QListWidget.Flow.LeftToRight)
+    def _enable_grid(self) -> None:
+        """Common config for the alphabetised, column-aligned table grid."""
+        self._grid_mode = True
+        # TopToBottom flow + wrapping fills each column top→down, then wraps to the
+        # next column, so alphabetised tags read down the table instead of across.
+        self._list.setFlow(QListWidget.Flow.TopToBottom)
         self._list.setWrapping(True)
         self._list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self._list.setGridSize(QSize(item_width, 22))
-        self._list.setSpacing(1)
-        self._list.setMaximumHeight(max_height)
-
-    def set_expand(self, item_width: int = 180) -> None:
-        """Flowing wrap layout that stretches to fill all available height.
-
-        Items size to their own content width (no fixed grid), so long tag names
-        get a wide enough cell instead of overflowing into the neighbouring column.
-        """
-        from PySide6.QtCore import QSize
-        from PySide6.QtWidgets import QSizePolicy
-        self._list.setFlow(QListWidget.Flow.LeftToRight)
-        self._list.setWrapping(True)
-        self._list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        # No setGridSize(): a uniform grid clips long names and makes them overlap
-        # the next column. Per-item sizeHint widths flow naturally and wrap.
-        self._list.setGridSize(QSize())
-        self._list.setUniformItemSizes(False)
+        self._list.setUniformItemSizes(True)
         self._list.setWordWrap(False)
         self._list.setSpacing(2)
+
+    def set_compact(self, item_width: int = 180, max_height: int = 150) -> None:
+        """Alphabetised table grid with a capped height."""
+        self._enable_grid()
+        self._grid_min_w = item_width
+        self._grid_row_h = 22
+        self._list.setMaximumHeight(max_height)
+        self._rebuild_list(list(self._items.items()))
+
+    def set_expand(self, item_width: int = 180) -> None:
+        """Alphabetised table grid that stretches to fill all available height.
+
+        Cells are uniform and sized to the widest tag name (capped), so columns
+        line up like a table and long names never overlap the next column.
+        """
+        self._enable_grid()
+        self._grid_min_w = item_width
+        self._grid_row_h = 24
         self._list.setMaximumHeight(16777215)
         self._list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._rebuild_list(list(self._items.items()))
 
     # ------------------------------------------------------------------ internal
 
     def _rebuild_list(self, items: list[tuple[int, str]]) -> None:
+        # Always render alphabetically (Russian collation).
+        items = sorted(items, key=lambda kv: _ru_sort_key(kv[1]))
+        cell = self._grid_cell_size([n for _, n in items]) if self._grid_mode else None
+        if cell is not None:
+            self._list.setGridSize(cell)
         self._list.blockSignals(True)
         self._list.clear()
         for item_id, name in items:
@@ -143,8 +167,20 @@ class SearchableMultiSelect(QWidget):
             state = Qt.CheckState.Checked if item_id in self._selected else Qt.CheckState.Unchecked
             list_item.setCheckState(state)
             list_item.setData(Qt.ItemDataRole.UserRole, item_id)
+            if cell is not None:
+                # Uniform cell size → aligned columns; long names clip to the cell
+                # (full text available via tooltip) so nothing overlaps a neighbour.
+                list_item.setSizeHint(cell)
+                list_item.setToolTip(name)
             self._list.addItem(list_item)
         self._list.blockSignals(False)
+
+    def _grid_cell_size(self, names: list[str]) -> QSize:
+        """Column width = widest name (+ checkbox/padding), clamped to [min, max]."""
+        fm = QFontMetrics(self._list.font())
+        longest = max((fm.horizontalAdvance(n) for n in names), default=0)
+        col_w = max(self._grid_min_w, min(longest + 46, self._grid_max_w))
+        return QSize(col_w, self._grid_row_h)
 
     def _on_item_changed(self, item: QListWidgetItem) -> None:
         item_id = item.data(Qt.ItemDataRole.UserRole)

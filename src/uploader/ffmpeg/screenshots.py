@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from uploader.ffmpeg.watermark import SAR_NORMALIZE
+
 
 def build_screenshots_cmd(
     input_path: str,
@@ -15,7 +17,9 @@ def build_screenshots_cmd(
     if count <= 0 or duration <= 0:
         return []
 
-    vf = f"{crop},scale={width}:-2" if crop else f"scale={width}:-2"
+    # crop (coded space) -> SAR normalize -> scale, so anamorphic sources yield
+    # correctly-proportioned square-pixel posters (matches the encoded video).
+    vf = ",".join(p for p in (crop, SAR_NORMALIZE, f"scale={width}:-2") if p)
     interval = duration / (count + 1)
     cmds: list[tuple[str, list[str]]] = []
     for i in range(1, count + 1):

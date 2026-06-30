@@ -5,7 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QObject, QRunnable, QThread, QThreadPool, QTimer, Signal
+from PySide6.QtCore import Qt, QObject, QRunnable, QSize, QThread, QThreadPool, QTimer, Signal
 
 _AUTOSAVE_INTERVAL_MS = 30_000  # save unsaved text every 30 seconds
 from PySide6.QtGui import QIcon, QPixmap
@@ -56,9 +56,12 @@ _THUMB_W = 200
 _THUMB_H = 112   # 16:9
 _PREVIEW_W = 480
 _PREVIEW_H = 270
-# Video player preview on the bulk page — enlarged 30% from the original 320×180.
+
 _VIDEO_PREVIEW_W = 720
 _VIDEO_PREVIEW_H = 405   # 16:9
+# Responsive preview bounds — the 16:9 frame stretches to the panel width within these.
+_VIDEO_PREVIEW_MIN_W = 320
+_VIDEO_PREVIEW_MAX_W = 1600
 
 
 # ── Async frame capture helpers ─────────────────────────────────────────────
@@ -369,13 +372,23 @@ class _LocalVideoPreview(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(3)
 
-        from PySide6.QtWidgets import QStackedWidget
+        from PySide6.QtWidgets import QSizePolicy, QStackedWidget
         self._stack = QStackedWidget()
-        self._stack.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
+        # Responsive 16:9: fill the width (Expanding) within [min, max]; only the HEIGHT
+        # is driven from the actual width in resizeEvent. Crucially we never pin a fixed
+        # WIDTH — that would raise the minimum width and stop the panel shrinking when the
+        # central splitter is dragged narrower. Pages auto-fill the stack.
+        self._stack.setMinimumWidth(_VIDEO_PREVIEW_MIN_W)
+        self._stack.setMaximumWidth(_VIDEO_PREVIEW_MAX_W)
+        self._stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._stack.setFixedHeight(round(_VIDEO_PREVIEW_MIN_W * 9 / 16))
+        self._poster_px: QPixmap | None = None
+        self._poster_target: tuple[int, int] = (
+            _VIDEO_PREVIEW_MIN_W, round(_VIDEO_PREVIEW_MIN_W * 9 / 16)
+        )
 
         # Index 0 — poster / placeholder (shown when not playing)
         self._poster_lbl = QLabel("нет обложки")
-        self._poster_lbl.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
         self._poster_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._poster_lbl.setStyleSheet(
             "background:#111; border:1px solid #30363d; color:#666; font-size:11px;"
@@ -384,7 +397,6 @@ class _LocalVideoPreview(QWidget):
 
         # Index 1 — VLC render target (native window, no Qt painting)
         self._video_frame = QFrame()
-        self._video_frame.setFixedSize(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H)
         self._video_frame.setStyleSheet("background:#000;")
         # WA_NativeWindow gives a stable HWND for VLC's set_hwnd().
         # WA_PaintOnScreen is deliberately NOT set: it disables Qt double-buffering
@@ -395,7 +407,11 @@ class _LocalVideoPreview(QWidget):
         self._video_frame.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self._stack.addWidget(self._video_frame)  # index 1
 
-        root.addWidget(self._stack, alignment=Qt.AlignmentFlag.AlignHCenter)
+        # No alignment → the stack fills the panel width (alignment would pin it to its
+        # sizeHint instead). Height tracks width via resizeEvent to keep 16:9.
+        root.addWidget(self._stack)
+        # Fill the panel width; height follows from the 16:9 frame (set in resizeEvent).
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
         # Seek slider
         self._slider = QSlider(Qt.Orientation.Horizontal)
@@ -445,6 +461,42 @@ class _LocalVideoPreview(QWidget):
         row2.addWidget(self._speed_lbl)
         root.addLayout(row2)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_preview()
+
+    def _fit_preview(self) -> None:
+        """Keep the video frame at 16:9, stretched to the panel width (within bounds).
+
+        Only the height is fixed — width is left to the layout (Expanding within
+        [min, max]) so the frame both grows AND shrinks with the central splitter.
+
+        IMPORTANT: never resize the native frame while VLC is actively rendering into
+        it (stack page 1). Resizing the HWND mid-playback reconfigures libvlc's video
+        output and can hang the UI thread on the next stop() and then crash with a
+        native access violation. The poster (a plain QLabel) is always safe to rescale;
+        the deferred frame size is applied from stop() once playback ends.
+        """
+        w = min(max(self.width(), _VIDEO_PREVIEW_MIN_W), _VIDEO_PREVIEW_MAX_W)
+        h = round(w * 9 / 16)
+        self._poster_target = (w, h)
+        self._rescale_poster()
+        if self._stack.currentIndex() == 1:  # VLC frame visible → playing
+            return
+        if self._stack.maximumHeight() != h:
+            self._stack.setFixedHeight(h)
+
+    def _rescale_poster(self) -> None:
+        if self._poster_px is not None and not self._poster_px.isNull():
+            w, h = self._poster_target
+            self._poster_lbl.setPixmap(
+                self._poster_px.scaled(
+                    QSize(w, h),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+
     def _init_vlc(self) -> None:
         if _LocalVideoPreview._VLC_AVAILABLE is False:
             return
@@ -473,12 +525,10 @@ class _LocalVideoPreview(QWidget):
         if poster_path and Path(poster_path).exists():
             px = QPixmap(poster_path)
             if not px.isNull():
-                self._poster_lbl.setPixmap(
-                    px.scaled(_VIDEO_PREVIEW_W, _VIDEO_PREVIEW_H,
-                               Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
-                )
+                self._poster_px = px
+                self._rescale_poster()
                 return
+        self._poster_px = None
         self._poster_lbl.clear()
         self._poster_lbl.setText("нет обложки")
 
@@ -487,11 +537,44 @@ class _LocalVideoPreview(QWidget):
         self._file_path = file_path
         self._play_btn.setEnabled(bool(file_path) and bool(self._player))
 
+    def _request_stop(self) -> None:
+        """Stop playback WITHOUT blocking the GUI thread.
+
+        libvlc's synchronous media_player_stop() waits for the video-output thread to
+        finish. With VLC embedded in a Qt HWND that teardown needs the GUI message loop
+        — so calling stop() ON the GUI thread deadlocks it (the UI thread waits for the
+        vout, the vout waits for the message pump): the window freezes ("Python не
+        отвечает") and then crashes. Prefer stop_async(); otherwise run the blocking
+        stop on a daemon thread so the GUI keeps pumping and the vout can tear down.
+        """
+        p = self._player
+        if p is None:
+            return
+        stop_async = getattr(p, "stop_async", None)
+        if callable(stop_async):
+            try:
+                stop_async()
+                return
+            except Exception:
+                log.warning("VLC stop_async failed, using threaded stop", exc_info=True)
+        import threading
+
+        def _worker(pl=p):
+            try:
+                pl.stop()
+            except Exception:
+                log.warning("VLC stop failed", exc_info=True)
+
+        self._stop_thread = threading.Thread(target=_worker, name="vlc-stop", daemon=True)
+        self._stop_thread.start()
+
     def stop(self) -> None:
-        if self._player:
-            self._player.stop()
+        # Stop polling FIRST: an already-queued 400 ms tick must not call into a player
+        # that is being torn down (switching videos) — that race trips a native access
+        # violation (0xC0000005) inside libvlc.
         if self._poll_timer:
             self._poll_timer.stop()
+        self._request_stop()
         self._stack.setCurrentIndex(0)  # show poster
         self._play_btn.setText("▶ Воспроизвести")
         self._play_btn.setEnabled(bool(self._file_path) and bool(self._player))
@@ -499,6 +582,8 @@ class _LocalVideoPreview(QWidget):
         self._slider.setValue(0)
         self._slider.setEnabled(False)
         self._time_lbl.setText("0:00 / 0:00")
+        # Now idle (poster shown): apply any size change deferred during playback.
+        self._fit_preview()
 
     # ------------------------------------------------------------------ playback
 
@@ -535,22 +620,26 @@ class _LocalVideoPreview(QWidget):
             self._poll_timer.start()
 
     def _poll_vlc(self) -> None:
-        if not self._player:
+        # Bail if the player is gone or polling was stopped (e.g. mid-teardown).
+        if not self._player or self._poll_timer is None or not self._poll_timer.isActive():
             return
-        import vlc  # type: ignore[import]
-        state = self._player.get_state()
-        if state == vlc.State.Ended:
-            self.stop()
-            return
-        if self._seeking:
-            return
-        length = self._player.get_length()
-        pos_ms = self._player.get_time()
-        if length > 0 and pos_ms >= 0:
-            self._slider.blockSignals(True)
-            self._slider.setValue(int(pos_ms * 1000 / length))
-            self._slider.blockSignals(False)
-            self._time_lbl.setText(f"{self._fmt(pos_ms)} / {self._fmt(length)}")
+        try:
+            import vlc  # type: ignore[import]
+            state = self._player.get_state()
+            if state == vlc.State.Ended:
+                self.stop()
+                return
+            if self._seeking:
+                return
+            length = self._player.get_length()
+            pos_ms = self._player.get_time()
+            if length > 0 and pos_ms >= 0:
+                self._slider.blockSignals(True)
+                self._slider.setValue(int(pos_ms * 1000 / length))
+                self._slider.blockSignals(False)
+                self._time_lbl.setText(f"{self._fmt(pos_ms)} / {self._fmt(length)}")
+        except Exception:
+            log.warning("VLC poll failed", exc_info=True)
 
     @staticmethod
     def _fmt(ms: int) -> str:
@@ -719,6 +808,16 @@ class _CollapsibleSection(QWidget):
 
         content.selection_changed.connect(lambda _: self._refresh_label())
         self._refresh_label()
+        self._apply_size_policy(False)
+
+    def _apply_size_policy(self, expanded: bool) -> None:
+        # Expanded section grabs all spare vertical space (tall list); collapsed
+        # sections shrink to their header so the open one dominates the column.
+        from PySide6.QtWidgets import QSizePolicy
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Expanding if expanded else QSizePolicy.Policy.Maximum,
+        )
 
     def set_peers(self, all_sections: list[_CollapsibleSection]) -> None:
         self._peers = [s for s in all_sections if s is not self]
@@ -728,10 +827,12 @@ class _CollapsibleSection(QWidget):
         self._btn.setChecked(False)
         self._btn.blockSignals(False)
         self._content.setVisible(False)
+        self._apply_size_policy(False)
         self._refresh_label()
 
     def _on_toggled(self, checked: bool) -> None:
         self._content.setVisible(checked)
+        self._apply_size_policy(checked)
         self._refresh_label()
         if checked:
             for peer in self._peers:
@@ -774,11 +875,17 @@ class EnrichmentPanel(QWidget):
     video_published         = Signal(int)  # video_id — emitted after successful publish from panel
     video_delete_requested  = Signal(int)  # video_id — caller handles DB delete + UI removal
 
-    def __init__(self, config: AppConfig, api: ApiClient, queue: BulkQueue, parent=None) -> None:
+    def __init__(self, config: AppConfig, api: ApiClient, queue: BulkQueue, parent=None,
+                 external_taxonomy: bool = False) -> None:
         super().__init__(parent)
         self._config = config
         self._api = api
         self._queue = queue
+        # When True, the tags/categories/studios/actors accordion is hosted by the parent
+        # (BulkPanel bottom-left area) instead of inside this editor panel — see
+        # taxonomy_widget(). All widget references and logic stay owned by this panel.
+        self._external_taxonomy = external_taxonomy
+        self._tax_container: QWidget | None = None
         self._current_video: BulkVideo | None = None
         self._attr_pickers: dict[str, AttrPicker] = {}
         self._pending_api_attrs: dict = {}
@@ -983,7 +1090,21 @@ class EnrichmentPanel(QWidget):
         ]
         for sec in _accordion:
             sec.set_peers(_accordion)
-            self._root.addWidget(sec)
+
+        if self._external_taxonomy:
+            # Host the accordion in a standalone container so the parent (BulkPanel)
+            # can place it in the bottom-left area, giving tags much more room.
+            self._tax_container = QWidget()
+            tax_l = QVBoxLayout(self._tax_container)
+            tax_l.setContentsMargins(6, 6, 6, 6)
+            tax_l.setSpacing(2)
+            for sec in _accordion:
+                tax_l.addWidget(sec)
+            # No trailing stretch: the expanded section (Expanding policy) fills the
+            # available height so long tag lists are visible.
+        else:
+            for sec in _accordion:
+                self._root.addWidget(sec)
 
         # Publish flag
         self._publish_cb = QCheckBox("Опубликовать сразу после загрузки")
@@ -1021,6 +1142,12 @@ class EnrichmentPanel(QWidget):
         # Load taxonomy + attribute tag lists once at startup
         self._load_taxonomy()
         self._load_attr_tag_lists()
+
+    def taxonomy_widget(self) -> QWidget | None:
+        """Return the tags/categories/studios/actors accordion container so a parent
+        can host it (e.g. bottom-left area in BulkPanel) when constructed with
+        external_taxonomy=True. Returns None otherwise."""
+        return self._tax_container
 
     # ------------------------------------------------------------------ load
 
