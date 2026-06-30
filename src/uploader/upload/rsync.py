@@ -45,7 +45,8 @@ class RsyncUploader(AbstractUploader):
             dest,
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", timeout=3600)
         except FileNotFoundError:
             raise UploadError("rsync not found in PATH")
         except subprocess.TimeoutExpired:

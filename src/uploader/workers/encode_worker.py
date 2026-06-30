@@ -132,7 +132,8 @@ class EncodeWorker(QThread):
             m3u8_path = f"{h}.m3u8"             # output: relative to cwd
             seg_pattern = f"seg_{h}_%03d.ts"    # segments: relative to cwd
             hls_cmd = build_rendition_hls_cmd(mp4_path, m3u8_path, seg_pattern)
-            result = subprocess.run(hls_cmd, capture_output=True, text=True, cwd=str(temp))
+            result = subprocess.run(hls_cmd, capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", cwd=str(temp))
             if result.returncode != 0 and not self._cancelled:
                 log.error("HLS %sp ffmpeg failed (full stderr):\n%s", h, result.stderr)
                 self.error.emit("hls", f"HLS {h}p failed:\n{result.stderr[-1500:]}")
@@ -197,7 +198,8 @@ class EncodeWorker(QThread):
         list_txt = temp / "trailer_list.txt"
         list_txt.write_text(build_concat_list(seg_paths))
         concat_cmd = build_concat_cmd(str(list_txt), str(temp / "trailer.mp4"))
-        result = subprocess.run(concat_cmd, capture_output=True, text=True)
+        result = subprocess.run(concat_cmd, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace")
         if result.returncode != 0 and not self._cancelled:
             self.error.emit("trailer", f"Concat failed:\n{result.stderr[-500:]}")
             return

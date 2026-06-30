@@ -112,14 +112,22 @@ class SearchableMultiSelect(QWidget):
         self._list.setMaximumHeight(max_height)
 
     def set_expand(self, item_width: int = 180) -> None:
-        """Flow grid layout that stretches to fill all available height."""
+        """Flowing wrap layout that stretches to fill all available height.
+
+        Items size to their own content width (no fixed grid), so long tag names
+        get a wide enough cell instead of overflowing into the neighbouring column.
+        """
         from PySide6.QtCore import QSize
         from PySide6.QtWidgets import QSizePolicy
         self._list.setFlow(QListWidget.Flow.LeftToRight)
         self._list.setWrapping(True)
         self._list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self._list.setGridSize(QSize(item_width, 22))
-        self._list.setSpacing(1)
+        # No setGridSize(): a uniform grid clips long names and makes them overlap
+        # the next column. Per-item sizeHint widths flow naturally and wrap.
+        self._list.setGridSize(QSize())
+        self._list.setUniformItemSizes(False)
+        self._list.setWordWrap(False)
+        self._list.setSpacing(2)
         self._list.setMaximumHeight(16777215)
         self._list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)

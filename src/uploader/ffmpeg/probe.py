@@ -35,7 +35,8 @@ def run_ffprobe(path: str) -> ProbeResult:
         path,
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", check=True)
     except FileNotFoundError:
         raise ProbeError("ffprobe not found in PATH")
     except subprocess.CalledProcessError as e:

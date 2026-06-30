@@ -332,11 +332,15 @@ class AddActorDialog(QDialog):
     def _do_accept(self, translations: list) -> None:
         import uuid
         aliases = [a.strip().title() for a in self._aliases_edit.text().split(",") if a.strip()]
+        # Aliases are stored per-translation (ActorTranslation.aliases), not at the actor root —
+        # the write serializer ignores a top-level "aliases" key. The dialog has a single
+        # language-agnostic field, so apply it to every translation.
+        for t in translations:
+            t["aliases"] = aliases
         data: dict = {
             "gender": self._gender_combo.currentText(),
             "is_active": self._is_active.isChecked(),
             "translations": translations,
-            "aliases": aliases,
         }
 
         if self._height_spin.value():

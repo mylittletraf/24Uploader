@@ -162,7 +162,8 @@ class SettingsDialog(QDialog):
         try:
             result = subprocess.run(
                 ["ffmpeg", "-hide_banner", "-encoders"],
-                capture_output=True, text=True, timeout=10
+                capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=10
             )
             if "h264_nvenc" in result.stdout:
                 QMessageBox.information(self, "NVENC", "h264_nvenc доступен — GPU кодирование работает.")

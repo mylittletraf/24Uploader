@@ -536,7 +536,8 @@ class BulkWorker(QThread):
             m3u8 = f"{h}.m3u8"
             seg = f"seg_{h}_%03d.ts"
             cmd = build_rendition_hls_cmd(mp4, m3u8, seg)
-            result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(temp))
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", cwd=str(temp))
             if result.returncode != 0 and not self._cancelled:
                 log.error("HLS %sp ffmpeg failed (full stderr):\n%s", h, result.stderr)
                 self._fail(vid_id, f"HLS {h}p failed: {result.stderr[-1500:]}")
@@ -586,7 +587,7 @@ class BulkWorker(QThread):
         list_txt.write_text(build_concat_list(seg_paths))
         concat_result = subprocess.run(
             build_concat_cmd(str(list_txt), str(temp / "trailer.mp4")),
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         if concat_result.returncode != 0 and not self._cancelled:
             self._fail(vid_id, f"Trailer concat failed: {concat_result.stderr[-300:]}")

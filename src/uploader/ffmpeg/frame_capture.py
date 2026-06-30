@@ -29,7 +29,8 @@ def capture_frame(
         cmd += ["-vf", crop]
     cmd.append(output_path)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=30)
     except FileNotFoundError:
         raise FrameCaptureError("ffmpeg not found in PATH")
     except subprocess.TimeoutExpired:

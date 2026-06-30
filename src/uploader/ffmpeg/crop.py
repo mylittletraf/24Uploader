@@ -21,7 +21,8 @@ def detect_crop(path: str, skip_sec: float = 5.0, frames: int = 50) -> str | Non
         "-f", "null", "-",
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=60)
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
 
