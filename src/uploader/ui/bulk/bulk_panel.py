@@ -34,6 +34,7 @@ from uploader.config import AppConfig
 from uploader.ui.bulk.enrichment_panel import EnrichmentPanel
 from uploader.ui.bulk.queue_widget import QueueWidget
 from uploader.ui.bulk.actor_conflict_dialog import ActorConflictDialog
+from uploader.ui.widgets.multiselect_widget import SearchableMultiSelect
 from uploader.workers.bulk_worker import BulkWorker
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,64 @@ class _ActorModeDialog(QDialog):
     def _on_accept(self) -> None:
         self.use_folder_name = self._rb_folder.isChecked()
         self.accept()
+
+
+class _BulkTaxonomyDialog(QDialog):
+    """Assign tags / categories / studios to every video in a folder.
+
+    Reuses the SearchableMultiSelect widget (same UI as the editor panel). Sections
+    left empty are not touched; a non-empty section is either merged into or replaces
+    each video's current selection depending on the chosen mode.
+    """
+
+    def __init__(self, pools: dict, video_count: int, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Назначить теги / студии / категории")
+        self.setMinimumSize(560, 560)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            f"Применить к {video_count} видео в папке.\n"
+            "Пустой раздел не изменяется."
+        ))
+
+        # Apply mode
+        mode_row = QHBoxLayout()
+        self._rb_add = QRadioButton("Добавить к существующим")
+        self._rb_add.setChecked(True)
+        self._rb_replace = QRadioButton("Заменить существующие")
+        grp = QButtonGroup(self)
+        grp.addButton(self._rb_add)
+        grp.addButton(self._rb_replace)
+        mode_row.addWidget(self._rb_add)
+        mode_row.addWidget(self._rb_replace)
+        mode_row.addStretch()
+        layout.addLayout(mode_row)
+
+        self._tags = SearchableMultiSelect(label="Теги")
+        self._tags.set_items(pools.get("tags", []))
+        self._cats = SearchableMultiSelect(label="Категории")
+        self._cats.set_items(pools.get("categories", []))
+        self._studios = SearchableMultiSelect(label="Студии")
+        self._studios.set_items(pools.get("studios", []))
+        for w in (self._tags, self._cats, self._studios):
+            w.set_compact(item_width=160, max_height=150)
+            layout.addWidget(w)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def get_values(self) -> dict:
+        return {
+            "tags": self._tags.selected_ids(),
+            "categories": self._cats.selected_ids(),
+            "studios": self._studios.selected_ids(),
+            "mode": "add" if self._rb_add.isChecked() else "replace",
+        }
 
 
 def _find_existing_actor(api: ApiClient, name: str):
@@ -489,6 +548,8 @@ class BulkPanel(QWidget):
         self._queue_widget.actor_delete_requested.connect(self._on_actor_delete_requested)
         self._queue_widget.cancel_requested.connect(self._on_pause)
         self._queue_widget.fill_titles_requested.connect(self._on_fill_titles_requested)
+        self._queue_widget.fill_titles_videos_requested.connect(self._on_fill_titles_videos_requested)
+        self._queue_widget.set_taxonomy_requested.connect(self._on_set_taxonomy_requested)
         left_split.addWidget(self._queue_widget)
 
         tax_widget = self._enrichment_panel.taxonomy_widget()
@@ -896,7 +957,16 @@ class BulkPanel(QWidget):
         self._update_global_bar()
 
     def _on_fill_titles_requested(self, actor_id: int, lang: str) -> None:
-        videos = self._queue.list_videos(actor_id=actor_id)
+        """Folder-level: fill the title (RU/EN) from the filename for every video."""
+        self._fill_titles_for_videos(self._queue.list_videos(actor_id=actor_id), lang)
+
+    def _on_fill_titles_videos_requested(self, vid_ids: list, lang: str) -> None:
+        """File-level: fill the title (RU/EN) from the filename for selected videos."""
+        videos = [v for v in (self._queue.get_video(i) for i in vid_ids) if v]
+        self._fill_titles_for_videos(videos, lang)
+
+    def _fill_titles_for_videos(self, videos: list, lang: str) -> None:
+        affected: list[int] = []
         for video in videos:
             stem = Path(video.file_path).stem
             translations = dict(video.translations)
@@ -904,6 +974,65 @@ class BulkPanel(QWidget):
             lang_data["title"] = stem
             translations[lang] = lang_data
             self._queue.update_video(video.id, translations=translations)
+            affected.append(video.id)
+        # Reflect the change in the editor if one of the filled videos is open.
+        if self._selected_video_id in affected:
+            v = self._queue.get_video(self._selected_video_id)
+            if v:
+                self._enrichment_panel.load_video(v)
+
+    def _on_set_taxonomy_requested(self, actor_id: int) -> None:
+        """Folder-level: assign tags/studios/categories to every video in the folder."""
+        videos = self._queue.list_videos(actor_id=actor_id)
+        if not videos:
+            return
+        self._enrichment_panel.save_current()
+        pools = self._enrichment_panel.get_taxonomy_pools()
+        dlg = _BulkTaxonomyDialog(pools, len(videos), self)
+        if not dlg.exec():
+            return
+        sel = dlg.get_values()
+        mode = sel["mode"]  # "add" | "replace"
+        dims = (("tags", "tag_ids"), ("categories", "category_ids"), ("studios", "studio_ids"))
+
+        applied = 0
+        for video in videos:
+            updates: dict = {}
+            for dim_key, vid_attr in dims:
+                chosen = sel[dim_key]
+                if not chosen:
+                    continue  # empty section → leave this dimension untouched
+                existing = list(getattr(video, vid_attr) or [])
+                if mode == "add":
+                    updates[vid_attr] = existing + [c for c in chosen if c not in existing]
+                else:
+                    updates[vid_attr] = list(chosen)
+            if not updates:
+                continue
+            self._queue.update_video(video.id, **updates)
+            applied += 1
+            # Patch the server too if this video is already uploaded.
+            if video.api_video_id:
+                payload = {
+                    {"tag_ids": "tags", "category_ids": "categories", "studio_ids": "studios"}[k]: v
+                    for k, v in updates.items()
+                }
+                try:
+                    self._api.patch_video(video.api_video_id, payload)
+                except Exception as exc:
+                    log.warning("bulk taxonomy patch_video failed for %s: %s", video.id, exc)
+
+        # Reload the open video so its taxonomy selection reflects the change.
+        if self._selected_video_id is not None:
+            v = self._queue.get_video(self._selected_video_id)
+            if v and v.actor_id == actor_id:
+                self._enrichment_panel.load_video(v)
+
+        QMessageBox.information(
+            self, "Готово",
+            f"Теги/студии/категории применены к {applied} видео." if applied
+            else "Ничего не выбрано — изменений нет.",
+        )
 
     def _on_video_status_changed(self, vid_id: int, status: str) -> None:
         self._queue_widget.update_status(vid_id, status)

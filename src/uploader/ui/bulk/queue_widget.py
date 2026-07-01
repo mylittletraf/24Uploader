@@ -492,7 +492,11 @@ class QueueWidget(QWidget):
     cancel_requested        = Signal()
 
     # Fill titles from filenames
-    fill_titles_requested   = Signal(int, str)  # actor_id, lang code
+    fill_titles_requested   = Signal(int, str)  # actor_id, lang code — whole folder
+    fill_titles_videos_requested = Signal(list, str)  # vid_ids, lang code — selected files
+
+    # Bulk taxonomy assignment for a whole folder
+    set_taxonomy_requested  = Signal(int)       # actor_id
 
     def __init__(self, queue: BulkQueue, parent=None) -> None:
         super().__init__(parent)
@@ -710,6 +714,22 @@ class QueueWidget(QWidget):
 
             menu.addSeparator()
 
+        # ── Fill title from filename (selected files) ──
+        ids_for_fill = list(self._selected_ids)
+        fill_menu = menu.addMenu(
+            "📝  Заполнить название из файла"
+            + (f" ({n})" if n > 1 else "")
+        )
+        fill_menu.setStyleSheet(_MENU_CSS)
+        for lang, label in _LANG_LABELS.items():
+            act = QAction(label, self)
+            act.triggered.connect(
+                lambda _c=False, _ids=ids_for_fill, _l=lang:
+                    self.fill_titles_videos_requested.emit(_ids, _l)
+            )
+            fill_menu.addAction(act)
+        menu.addSeparator()
+
         # ── Delete (always last) ──
         ids_to_del = list(self._selected_ids)
         del_act = QAction(
@@ -776,8 +796,8 @@ class QueueWidget(QWidget):
 
         menu.addSeparator()
 
-        # ── Fill titles ──
-        fill_menu = menu.addMenu("📝  Заполнить названия из имён файлов")
+        # ── Fill titles from filenames (all videos in folder) ──
+        fill_menu = menu.addMenu("📝  Заполнить название из файла (все видео)")
         fill_menu.setStyleSheet(_MENU_CSS)
         for lang, label in _LANG_LABELS.items():
             act = QAction(label, self)
@@ -785,6 +805,12 @@ class QueueWidget(QWidget):
                 lambda _c=False, _aid=actor_id, _l=lang: self.fill_titles_requested.emit(_aid, _l)
             )
             fill_menu.addAction(act)
+
+        # ── Bulk taxonomy: tags / studios / categories for all videos ──
+        tax_act = QAction("🏷  Установить теги / студии / категории…", self)
+        tax_act.setToolTip("Назначить теги, студии и категории всем видео в папке")
+        tax_act.triggered.connect(lambda: self.set_taxonomy_requested.emit(actor_id))
+        menu.addAction(tax_act)
 
         menu.exec(pos)
 

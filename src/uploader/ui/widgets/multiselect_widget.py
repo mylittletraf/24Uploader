@@ -100,6 +100,10 @@ class SearchableMultiSelect(QWidget):
         self._rebuild_list(list(self._items.items()))
         self.selection_changed.emit(list(self._selected.keys()))
 
+    def items(self) -> list[tuple[int, str]]:
+        """All available (id, name) items currently loaded into the widget."""
+        return list(self._items.items())
+
     def get_selected_ids(self) -> list[int]:
         return list(self._selected.keys())
 

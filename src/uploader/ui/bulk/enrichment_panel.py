@@ -1143,6 +1143,15 @@ class EnrichmentPanel(QWidget):
         self._load_taxonomy()
         self._load_attr_tag_lists()
 
+    def get_taxonomy_pools(self) -> dict[str, list[tuple[int, str]]]:
+        """Return the loaded (id, name) pools for tags/categories/studios so a
+        parent can populate a bulk-assignment dialog without re-fetching the API."""
+        return {
+            "tags": self._tags_widget.items(),
+            "categories": self._cats_widget.items(),
+            "studios": self._studios_widget.items(),
+        }
+
     def taxonomy_widget(self) -> QWidget | None:
         """Return the tags/categories/studios/actors accordion container so a parent
         can host it (e.g. bottom-left area in BulkPanel) when constructed with
